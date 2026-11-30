@@ -21,6 +21,10 @@ on:
         description: Publish a GitHub pre-release after all checks pass
         type: boolean
         default: false
+      skip_targets:
+        description: Targets to leave out, space-separated (e.g. aarch64-apple-darwin); stated in the release notes
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -44,6 +48,9 @@ jobs:
     outputs:
       sha: ${{ steps.check.outputs.sha }}
       version: ${{ steps.check.outputs.version }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      count: ${{ steps.matrix.outputs.count }}
+      skipped: ${{ steps.matrix.outputs.skipped }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,6 +70,32 @@ jobs:
           echo "crate version $version"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - id: matrix
+        shell: bash
+        env:
+          SKIP: ${{ inputs.skip_targets }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          all_targets = [
+              {"target": "x86_64-unknown-linux-gnu",  "os": "ubuntu-22.04",     "archive": "tar.gz"},
+              {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-22.04-arm", "archive": "tar.gz"},
+              {"target": "x86_64-apple-darwin",       "os": "macos-15-intel",   "archive": "tar.gz"},
+              {"target": "aarch64-apple-darwin",      "os": "macos-15",         "archive": "tar.gz"},
+              {"target": "x86_64-pc-windows-msvc",    "os": "windows-2025",     "archive": "zip"},
+              {"target": "aarch64-pc-windows-msvc",   "os": "windows-11-arm",   "archive": "zip"},
+          ]
+          skip = os.environ["SKIP"].split()
+          unknown = set(skip) - {t["target"] for t in all_targets}
+          assert not unknown, f"unknown targets in skip_targets: {sorted(unknown)}"
+          keep = [t for t in all_targets if t["target"] not in skip]
+          assert keep, "every target skipped"
+          print("matrix=" + json.dumps({"include": keep}))
+          print(f"count={len(keep)}")
+          print("skipped=" + " ".join(skip))
+          PY
+          cat "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.target }}
@@ -70,14 +103,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { target: x86_64-unknown-linux-gnu,  os: ubuntu-22.04,     archive: tar.gz }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, archive: tar.gz }
-          - { target: x86_64-apple-darwin,       os: macos-15-intel,   archive: tar.gz }
-          - { target: aarch64-apple-darwin,      os: macos-15,         archive: tar.gz }
-          - { target: x86_64-pc-windows-msvc,    os: windows-2025,     archive: zip }
-          - { target: aarch64-pc-windows-msvc,   os: windows-11-arm,   archive: zip }
+      matrix: ${{ fromJSON(needs.verify-tag.outputs.matrix) }}
     env:
       TARGET: ${{ matrix.target }}
       TAG: ${{ inputs.tag }}
@@ -252,6 +278,8 @@ jobs:
           path: artifacts
       - name: Collect and verify checksums
         shell: bash
+        env:
+          COUNT: ${{ needs.verify-tag.outputs.count }}
         run: |
           set -euo pipefail
           mkdir release
@@ -261,7 +289,7 @@ jobs:
           sha256sum -c ../per-target.sha256
           sha256sum *.tar.gz *.zip *.cdx.json > SHA256SUMS
           cat SHA256SUMS
-          [ "$(ls *.tar.gz *.zip | wc -l)" -eq 6 ]
+          [ "$(ls *.tar.gz *.zip | wc -l)" -eq "$COUNT" ]
       - name: Refuse to overwrite an existing release
         shell: bash
         run: |
@@ -270,21 +298,42 @@ jobs:
           fi
       - name: Create pre-release
         shell: bash
+        env:
+          SKIPPED: ${{ needs.verify-tag.outputs.skipped }}
         run: |
           set -euo pipefail
+          label() {
+            case "$1" in
+              x86_64-unknown-linux-gnu)  echo "Linux x86_64 (glibc 2.35+)" ;;
+              aarch64-unknown-linux-gnu) echo "Linux ARM64 (glibc 2.35+)" ;;
+              x86_64-apple-darwin)       echo "macOS Intel" ;;
+              aarch64-apple-darwin)      echo "macOS Apple silicon" ;;
+              x86_64-pc-windows-msvc)    echo "Windows x86_64" ;;
+              aarch64-pc-windows-msvc)   echo "Windows ARM64" ;;
+            esac
+          }
+          rows() {
+            for f in release/*.tar.gz release/*.zip; do
+              n=$(basename "$f"); t=${n#jsintel-"$TAG"-}; t=${t%.tar.gz}; t=${t%.zip}
+              echo "| $(label "$t") | \`$n\` |"
+            done
+          }
+          skipped_note() {
+            [ -z "$SKIPPED" ] && return 0
+            echo
+            for t in $SKIPPED; do
+              echo "Not included in this release: $(label "$t") (\`$t\`). It was not built or tested here and will be added once it has been."
+            done
+          }
           cat > notes.md <<EOF
           Pre-release binaries of JSIntel built from tag \`$TAG\` (commit \`${{ needs.verify-tag.outputs.sha }}\`). The source and the tag are unchanged.
 
           | Platform | Archive |
           |---|---|
-          | Linux x86_64 (glibc 2.35+) | \`jsintel-$TAG-x86_64-unknown-linux-gnu.tar.gz\` |
-          | Linux ARM64 (glibc 2.35+) | \`jsintel-$TAG-aarch64-unknown-linux-gnu.tar.gz\` |
-          | macOS Intel | \`jsintel-$TAG-x86_64-apple-darwin.tar.gz\` |
-          | macOS Apple silicon | \`jsintel-$TAG-aarch64-apple-darwin.tar.gz\` |
-          | Windows x86_64 | \`jsintel-$TAG-x86_64-pc-windows-msvc.zip\` |
-          | Windows ARM64 | \`jsintel-$TAG-aarch64-pc-windows-msvc.zip\` |
+          $(rows)
+          $(skipped_note)
 
-          Each binary was built natively on its platform with Rust $RUST_TOOLCHAIN, passed the full test suite and CLI smoke tests on that platform before packaging. Each archive contains the binary, LICENSE.md, NOTICE, README.md, RESPONSIBLE-USE.md, CHANGELOG.md and USAGE.txt.
+          Each binary listed above was built natively on its platform with Rust $RUST_TOOLCHAIN, passed the full test suite and CLI smoke tests on that platform before packaging. Each archive contains the binary, LICENSE.md, NOTICE, README.md, RESPONSIBLE-USE.md, CHANGELOG.md and USAGE.txt.
 
           - \`SHA256SUMS\`: checksums of every file in this release (\`sha256sum -c SHA256SUMS\`).
           - \`jsintel-$TAG.cdx.json\`: software bill of materials (CycloneDX 1.5, all Rust dependencies).
