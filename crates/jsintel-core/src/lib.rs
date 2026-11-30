@@ -195,4 +195,66 @@ pub struct Report {
     /// Set when the file was not analysed (too large, nested too deeply, …).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub skipped: Option<String>,
+    /// How the input was read and analysed: status, encoding, parse mode, limits and
+    /// diagnostics. Added in schema 2; absent in reports saved by 0.1.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<InputInfo>,
+}
+
+impl Report {
+    /// Analysis status; reports saved by 0.1 have no `input` and count as complete unless
+    /// they were skipped.
+    pub fn status(&self) -> AnalysisStatus {
+        match &self.input {
+            Some(i) => i.status,
+            None if self.skipped.is_some() => AnalysisStatus::Skipped,
+            None => AnalysisStatus::Complete,
+        }
+    }
+}
+
+/// Whether an input was fully analysed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AnalysisStatus {
+    /// Decoded without loss and parsed without errors.
+    #[default]
+    Complete,
+    /// Analysed, but some of it may be missing: parse errors, lossy decoding, recovered
+    /// characters. Findings are usable; absence of a finding proves less.
+    Partial,
+    /// Not analysed (resource limit); no findings.
+    Skipped,
+    /// Could not be read or analysed at all.
+    Failed,
+}
+
+/// One machine-readable diagnostic about the input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    /// Stable identifier, e.g. `size-limit`, `nesting-limit`, `lossy-decoding`,
+    /// `nul-recovered`, `parse-errors`, `language-fallback`, `html-content`.
+    pub code: String,
+    pub message: String,
+}
+
+/// How an input was read and analysed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct InputInfo {
+    pub status: AnalysisStatus,
+    /// `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16be` (source encoding of the bytes read).
+    pub encoding: String,
+    /// Parse mode used: `javascript`, `jsx`, `typescript`, `tsx`, `html` (inline scripts),
+    /// `sfc` (Vue/Svelte script blocks); empty when nothing was parsed.
+    pub language: String,
+    /// Configured per-input size limit in bytes (raw and decoded size are both checked).
+    pub max_bytes: u64,
+    /// Configured bracket-nesting limit.
+    pub max_nesting: u64,
+    /// Measured bracket nesting (conservative: may over-count, never under-counts brackets
+    /// outside strings, comments and template text).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub nesting: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub diagnostics: Vec<Diagnostic>,
 }

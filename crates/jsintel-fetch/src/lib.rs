@@ -169,6 +169,8 @@ struct Fetched {
     content_type: String,
     sourcemap_header: Option<String>,
     body: String,
+    /// How the body was decoded (UTF-16 with a BOM, lossy UTF-8, …).
+    meta: jsintel_analyze::InputMeta,
 }
 
 pub fn build_client(cfg: &CrawlConfig, scope: Arc<Scope>) -> Result<reqwest::Client, String> {
@@ -327,10 +329,13 @@ pub async fn crawl(
             continue;
         };
         let (file, from) = (a.report.file.clone(), a.report.discovered_from.clone());
+        let (sha, bytes, input) = (a.report.sha256.clone(), a.report.bytes, a.report.input.clone());
         let (opts, t) = (cfg.analyze.clone(), table.clone());
         match tokio::task::spawn_blocking(move || analyze_linked(&file, &src, &opts, &t).report).await {
             Ok(mut r) => {
                 r.discovered_from = from;
+                // Same response as the first pass: keep how it was read.
+                (r.sha256, r.bytes, r.input) = (sha, bytes, input);
                 stats.linked += 1;
                 last.push(r);
             }
@@ -398,12 +403,10 @@ async fn fetch(shared: &Shared, url: &Url) -> Result<Fetched, String> {
             return Err(format!("larger than {} bytes", shared.cfg.max_bytes));
         }
     }
-    Ok(Fetched {
-        url: final_url,
-        content_type,
-        sourcemap_header,
-        body: String::from_utf8_lossy(&body).into_owned(),
-    })
+    // Same decoding as local files: BOMs, UTF-16, and lossy UTF-8 marked as such.
+    let decoded = jsintel_analyze::decode(&body, jsintel_analyze::EncodingChoice::Auto);
+    let meta = jsintel_analyze::InputMeta::from_bytes(&decoded, &body);
+    Ok(Fetched { url: final_url, content_type, sourcemap_header, body: decoded.text, meta })
 }
 
 /// "error sending request" alone says nothing: include the causes (TLS, DNS, …).
@@ -546,13 +549,25 @@ fn save(
 /// Analyse on a blocking thread: parsing is CPU-bound and recursion-heavy (the runtime
 /// gives blocking threads a large stack, see the CLI).
 async fn analyze_blocking(file: String, src: String, opts: Options) -> Analysed {
+    analyze_blocking_with(file, src, jsintel_analyze::InputMeta::default(), opts).await
+}
+
+async fn analyze_blocking_with(file: String, src: String, meta: jsintel_analyze::InputMeta, opts: Options) -> Analysed {
     tokio::task::spawn_blocking(move || {
-        let a = analyze_linked(&file, &src, &opts, &ModuleTable::default());
+        let a = jsintel_analyze::analyze_decoded(&file, &src, meta, &opts, &ModuleTable::default());
         let keep = !a.needs.is_empty();
         Analysed { report: a.report, exports: a.exports, needs: a.needs, src: keep.then_some(src) }
     })
     .await
-    .unwrap_or_else(|e| Report { skipped: Some(format!("analysis failed: {e}")), ..Default::default() }.into())
+    .unwrap_or_else(|e| {
+        let why = format!("analysis failed: {e}");
+        let input = jsintel_core::InputInfo {
+            status: jsintel_core::AnalysisStatus::Failed,
+            diagnostics: vec![jsintel_core::Diagnostic { code: "analysis-failed".into(), message: why.clone() }],
+            ..Default::default()
+        };
+        Report { skipped: Some(why), input: Some(input), ..Default::default() }.into()
+    })
 }
 
 async fn process(
@@ -590,7 +605,7 @@ async fn process(
             }
         }
         Kind::Script => {
-            let mut a = analyze_blocking(f.url.to_string(), f.body.clone(), opts.clone()).await;
+            let mut a = analyze_blocking_with(f.url.to_string(), f.body.clone(), f.meta.clone(), opts.clone()).await;
             a.report.discovered_from = from;
             let r = &a.report;
             if let Some(pp) = &r.public_path {

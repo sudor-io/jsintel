@@ -6,6 +6,7 @@ mod bindings;
 mod calls;
 mod dom;
 pub mod extract;
+pub mod input;
 pub mod libdb;
 mod filter;
 mod graphql;
@@ -18,7 +19,7 @@ mod tpl;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
-use jsintel_core::{Endpoint, Location, Report, ScriptRef, ScriptSource};
+use jsintel_core::{AnalysisStatus, Diagnostic, Endpoint, InputInfo, Location, Report, ScriptRef, ScriptSource};
 use oxc_allocator::Allocator;
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
@@ -28,6 +29,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 pub use filter::looks_like_endpoint;
+pub use input::{Decoded, EncodingChoice, LanguageChoice, bracket_depth, decode, parse_size};
 pub use libs::{eol_note, npm_name};
 pub use modules::ModuleTable;
 
@@ -103,56 +105,107 @@ pub const RECOMMENDED_STACK: usize = 512 * 1024 * 1024;
 pub struct Options {
     /// Print secret values in full instead of a redacted preview.
     pub show_secrets: bool,
-    /// Skip files larger than this many bytes.
+    /// Skip inputs larger than this many bytes (checked on the raw and the decoded size).
     pub max_bytes: usize,
-    /// Skip files whose bracket nesting is deeper than this (hostile-input guard;
-    /// real bundles stay far below 1 000).
+    /// Skip inputs whose bracket nesting is deeper than this (hostile-input guard; real
+    /// bundles stay far below 1 000). At most [`MAX_SAFE_NESTING`].
     pub max_nesting: usize,
     /// Offline release database (`--lib-db`): library versions from each release's strings.
     pub lib_db: Option<std::sync::Arc<libdb::LibDb>>,
+    /// Input encoding (`--encoding`).
+    pub encoding: EncodingChoice,
+    /// Parse mode (`--language`).
+    pub language: LanguageChoice,
 }
+
+/// Default per-input size limit: 20 MiB (20 971 520 bytes).
+pub const DEFAULT_MAX_BYTES: usize = 20 * 1024 * 1024;
+/// Default nesting limit.
+pub const DEFAULT_MAX_NESTING: usize = 10_000;
+/// Highest nesting limit the CLI accepts. Every construct probed (`examples/nesting_probe.rs`:
+/// arrays, objects, parentheses, calls, blocks, functions, template expressions, arrows,
+/// unary, ternary, `new`, `await`; one subprocess each, threads with [`RECOMMENDED_STACK`])
+/// was analysed without exhausting the stack at 200 000 levels; this is half of that. Stack
+/// overflow aborts the process and cannot be caught, so deeper limits are refused.
+pub const MAX_SAFE_NESTING: usize = 100_000;
 
 impl Default for Options {
     fn default() -> Self {
-        Options { show_secrets: false, max_bytes: 20 * 1024 * 1024, max_nesting: 10_000, lib_db: None }
+        Options {
+            show_secrets: false,
+            max_bytes: DEFAULT_MAX_BYTES,
+            max_nesting: DEFAULT_MAX_NESTING,
+            lib_db: None,
+            encoding: EncodingChoice::Auto,
+            language: LanguageChoice::Auto,
+        }
     }
 }
 
-/// Approximate maximum `([{` nesting, skipping strings and comments. Regex literals
-/// are not recognised; that can only over-count, which errs on the safe side.
-fn bracket_depth(src: &str) -> usize {
-    let b = src.as_bytes();
-    let (mut i, mut depth, mut max) = (0, 0usize, 0usize);
-    while i < b.len() {
-        match b[i] {
-            b'(' | b'[' | b'{' => {
-                depth += 1;
-                max = max.max(depth);
-            }
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            q @ (b'"' | b'\'' | b'`') => {
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-            }
-            b'/' if b.get(i + 1) == Some(&b'/') => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
-                    i += 1;
-                }
-                i += 1;
-            }
-            _ => {}
-        }
-        i += 1;
+/// What reading the input established before analysis (encoding, losses, original size).
+#[derive(Debug, Clone)]
+pub struct InputMeta {
+    pub encoding: &'static str,
+    pub lossy: bool,
+    pub diagnostics: Vec<Diagnostic>,
+    /// SHA-256 and length of the original bytes, when they differ from the decoded text's.
+    pub raw: Option<(String, usize)>,
+}
+
+impl Default for InputMeta {
+    fn default() -> Self {
+        InputMeta { encoding: "utf-8", lossy: false, diagnostics: vec![], raw: None }
     }
-    max
+}
+
+impl InputMeta {
+    /// What decoding `raw` into `d` established.
+    pub fn from_bytes(d: &Decoded, raw: &[u8]) -> Self {
+        Self::from_decoded(d, raw)
+    }
+
+    fn from_decoded(d: &Decoded, raw: &[u8]) -> Self {
+        let raw = (d.text.as_bytes() != raw).then(|| (hex(&Sha256::digest(raw)), raw.len()));
+        InputMeta { encoding: d.encoding, lossy: d.lossy, diagnostics: d.diagnostics.clone(), raw }
+    }
+}
+
+/// Decode raw input bytes (`--encoding`) and analyse them. The returned text is what was
+/// analysed; keep it for [`relink`].
+pub fn analyze_bytes(file: &str, bytes: &[u8], opts: &Options, table: &ModuleTable) -> (Analysis, String) {
+    let d = input::decode(bytes, opts.encoding);
+    let meta = InputMeta::from_decoded(&d, bytes);
+    let a = run(file, &d.text, opts, table, true, calls::Summaries::new(), meta);
+    (a, d.text)
+}
+
+/// A report for an input that was not read because it is over the size limit.
+pub fn oversized(file: &str, size: u64, sha256: String, opts: &Options) -> Report {
+    let mut info = input_info(opts, InputMeta::default());
+    info.encoding = String::new();
+    info.status = AnalysisStatus::Skipped;
+    let why = size_message(size, false, opts.max_bytes);
+    info.diagnostics.push(input::diag("size-limit", why.clone()));
+    Report { file: file.to_string(), sha256, bytes: size as usize, skipped: Some(why), input: Some(info), ..Default::default() }
+}
+
+fn size_message(size: u64, decoded: bool, max: usize) -> String {
+    format!(
+        "larger than {max} bytes ({size} bytes{}); not analysed. Raise the limit with --max-file-size (more memory and time per file)",
+        if decoded { " after decoding" } else { "" }
+    )
+}
+
+fn input_info(opts: &Options, meta: InputMeta) -> InputInfo {
+    InputInfo {
+        status: if meta.lossy { AnalysisStatus::Partial } else { AnalysisStatus::Complete },
+        encoding: meta.encoding.to_string(),
+        language: String::new(),
+        max_bytes: opts.max_bytes as u64,
+        max_nesting: opts.max_nesting as u64,
+        nesting: None,
+        diagnostics: meta.diagnostics,
+    }
 }
 
 /// Byte offset → line/column.
@@ -182,7 +235,12 @@ pub fn analyze(file: &str, src: &str, opts: &Options) -> Report {
 
 /// Analyse with the exports of webpack modules from other files of the same build.
 pub fn analyze_linked(file: &str, src: &str, opts: &Options, table: &ModuleTable) -> Analysis {
-    run(file, src, opts, table, true, calls::Summaries::new())
+    run(file, src, opts, table, true, calls::Summaries::new(), InputMeta::default())
+}
+
+/// [`analyze_linked`] for text that was decoded by the caller (e.g. a fetched response).
+pub fn analyze_decoded(file: &str, src: &str, meta: InputMeta, opts: &Options, table: &ModuleTable) -> Analysis {
+    run(file, src, opts, table, true, calls::Summaries::new(), meta)
 }
 
 /// Second pass of a linked build: only the stages that use other files' exports (endpoints,
@@ -191,10 +249,14 @@ pub fn analyze_linked(file: &str, src: &str, opts: &Options, table: &ModuleTable
 pub fn relink(prev: Report, prior: Prior, src: &str, opts: &Options, table: &ModuleTable) -> Report {
     // The first pass's summaries are a fixed point without the table: starting from them,
     // the rounds only have to add what the other files' exports resolve.
-    let mut r = run(&prev.file, src, opts, table, false, prior.0).report;
+    let mut r = run(&prev.file, src, opts, table, false, prior.0, InputMeta::default()).report;
     if r.skipped.is_some() {
         return prev;
     }
+    // Same input as the first pass: keep how it was read.
+    r.sha256 = prev.sha256;
+    r.bytes = prev.bytes;
+    r.input = prev.input;
     r.secrets = prev.secrets;
     r.libraries = prev.libraries;
     r.graphql = prev.graphql;
@@ -203,42 +265,137 @@ pub fn relink(prev: Report, prior: Prior, src: &str, opts: &Options, table: &Mod
     r
 }
 
-fn run(file: &str, src: &str, opts: &Options, table: &ModuleTable, full: bool, init: calls::Summaries) -> Analysis {
-    let mut report = Report {
-        file: file.to_string(),
-        sha256: hex(&Sha256::digest(src.as_bytes())),
-        bytes: src.len(),
-        ..Default::default()
+#[allow(clippy::too_many_arguments)]
+fn run(
+    file: &str,
+    src: &str,
+    opts: &Options,
+    table: &ModuleTable,
+    full: bool,
+    init: calls::Summaries,
+    meta: InputMeta,
+) -> Analysis {
+    let (sha256, bytes) = meta.raw.clone().unwrap_or_else(|| (hex(&Sha256::digest(src.as_bytes())), src.len()));
+    let mut report = Report { file: file.to_string(), sha256, bytes, ..Default::default() };
+    let mut info = input_info(opts, meta);
+    let skip = |mut report: Report, mut info: InputInfo, code: &str, why: String| {
+        info.status = AnalysisStatus::Skipped;
+        info.diagnostics.push(input::diag(code, why.clone()));
+        report.skipped = Some(why);
+        report.input = Some(info);
+        Analysis { report, exports: ModuleTable::default(), needs: vec![], prior: Prior::default() }
     };
     if src.len() > opts.max_bytes {
-        report.skipped = Some(format!("larger than {} bytes", opts.max_bytes));
-        return Analysis { report, exports: ModuleTable::default(), needs: vec![], prior: Prior::default() };
-    }
-    let depth = bracket_depth(src);
-    if depth > opts.max_nesting {
-        report.skipped = Some(format!("bracket nesting {depth} exceeds {}", opts.max_nesting));
-        return Analysis { report, exports: ModuleTable::default(), needs: vec![], prior: Prior::default() };
+        let why = size_message(src.len() as u64, info.encoding.starts_with("utf-16"), opts.max_bytes);
+        return skip(report, info, "size-limit", why);
     }
 
-    let lines = LineIndex::new(src);
-    let allocator = Allocator::default();
-    // Sources recovered from source maps keep their real names (`…!webpack://app/./src/x.tsx`):
-    // parse TypeScript as TypeScript, and only the <script> blocks of Vue/Svelte files.
-    let (source_type, sfc) = source_kind(file);
-    let script_only;
-    let src = if sfc {
-        script_only = sfc_scripts(src);
-        script_only.as_str()
-    } else {
-        src
-    };
     let mut prof = Profile::new(file);
-    let parsed = Parser::new(&allocator, src, source_type).parse();
+    // Choose what to parse and how: HTML documents (inline scripts only), Vue/Svelte
+    // components (script blocks only), TypeScript by name, or a caller's `--language`.
+    let plan = input_plan(file, src, opts.language);
+    let masked;
+    let text: &str = match plan.mask {
+        Mask::None => src,
+        Mask::Sfc => {
+            masked = sfc_scripts(src);
+            masked.as_str()
+        }
+        Mask::Html => {
+            masked = html_inline_scripts(src);
+            masked.as_str()
+        }
+    };
+    let mut html_refs = Vec::new();
+    if let Mask::Html = plan.mask {
+        let hs = extract::html_scripts(src);
+        info.diagnostics.push(input::diag(
+            "html-content",
+            format!(
+                "HTML document: {} inline script block(s) analysed in place; {} external script reference(s) listed, not fetched",
+                hs.inline.len(),
+                hs.external.len()
+            ),
+        ));
+        html_refs.extend(hs.external.into_iter().map(|url| ScriptRef { url, source: ScriptSource::HtmlTag }));
+    }
+    let depth = input::bracket_depth(text);
+    info.nesting = Some(depth as u64);
+    if depth > opts.max_nesting {
+        let hint = if opts.max_nesting < MAX_SAFE_NESTING {
+            format!("; raise the limit with --max-nesting-depth (at most {MAX_SAFE_NESTING})")
+        } else {
+            format!("; {MAX_SAFE_NESTING} is the deepest nesting verified safe, so this input cannot be analysed")
+        };
+        return skip(report, info, "nesting-limit", format!("bracket nesting {depth} exceeds {}{hint}", opts.max_nesting));
+    }
+
+    // Parse; on errors, a bounded retry: TypeScript when the text has TypeScript-only syntax
+    // (auto mode, JavaScript-named input), then spaces for stray NUL characters. A retry is
+    // kept only when it has fewer errors. The normal case is one parse.
+    let (alloc_a, alloc_b, alloc_c) = (Allocator::default(), Allocator::default(), Allocator::default());
+    let mut source_type = plan.source_type;
+    let mut parsed = Parser::new(&alloc_a, text, source_type).parse();
+    let mut language = plan.language;
+    if plan.may_retry_typescript && !parsed.errors.is_empty() && input::has_typescript_syntax(text) {
+        let (alt, alt_name) =
+            if input::has_jsx_syntax(text) { (SourceType::tsx(), "tsx") } else { (SourceType::ts(), "typescript") };
+        let retry = Parser::new(&alloc_b, text, alt).parse();
+        if retry.errors.len() < parsed.errors.len() {
+            info.diagnostics.push(input::diag(
+                "language-fallback",
+                format!(
+                    "{} parse errors as {language}; TypeScript syntax found, parsed as {alt_name} ({} errors)",
+                    parsed.errors.len(),
+                    retry.errors.len()
+                ),
+            ));
+            parsed = retry;
+            source_type = alt;
+            language = alt_name;
+        }
+    }
+    let nul_fixed;
+    let mut text = text;
+    if !parsed.errors.is_empty() && text.contains('\0') {
+        let n = text.matches('\0').count();
+        let first = text.find('\0').unwrap_or(0);
+        // Same length (NUL and space are one byte each): offsets and lines are unchanged,
+        // and tokens on both sides stay separate.
+        nul_fixed = text.replace('\0', " ");
+        let retry = Parser::new(&alloc_c, &nul_fixed, source_type).parse();
+        if retry.errors.len() < parsed.errors.len() {
+            let at = LineIndex::new(text).locate(first as u32);
+            info.diagnostics.push(input::diag(
+                "nul-recovered",
+                format!(
+                    "{n} NUL character(s) (first at {}:{}) stopped parsing; parsed with spaces in their place. Strings containing them may be reported differently",
+                    at.line, at.column
+                ),
+            ));
+            info.status = AnalysisStatus::Partial;
+            parsed = retry;
+            text = nul_fixed.as_str();
+        }
+    }
+    let src = text;
+    let lines = LineIndex::new(src);
+    info.language = language.to_string();
     report.parse_errors = parsed.errors.len();
+    if report.parse_errors > 0 {
+        info.status = AnalysisStatus::Partial;
+        info.diagnostics.push(input::diag(
+            "parse-errors",
+            format!(
+                "{} parse error(s) as {language}; the parser recovered what it could, findings after an error may be missing (try --language)",
+                report.parse_errors
+            ),
+        ));
+    }
 
     // Scope analysis: links every identifier use to its declaration, so `e` in one
     // webpack module is never confused with `e` in another.
-    let program = allocator.alloc(parsed.program);
+    let program = alloc_a.alloc(parsed.program);
     prof.mark("parse");
     let scoping = SemanticBuilder::new().build(program).semantic.into_scoping();
     prof.mark("semantic");
@@ -311,7 +468,7 @@ fn run(file: &str, src: &str, opts: &Options, table: &ModuleTable, full: bool, i
     // A bare path string that is one of this file's client-side routes is a page
     // link (`routerLink: "/about"`), not a server endpoint.
     drop_client_routes(&mut report.endpoints, &structure.out.routes);
-    report.scripts = merge_scripts(visitor.scripts.into_iter().chain(structure.out.scripts));
+    report.scripts = merge_scripts(visitor.scripts.into_iter().chain(structure.out.scripts).chain(html_refs));
     report.routes = structure.out.routes.into_iter().collect();
     report.public_path = structure.out.public_path;
     prof.mark("endpoints-merge");
@@ -341,6 +498,7 @@ fn run(file: &str, src: &str, opts: &Options, table: &ModuleTable, full: bool, i
         .into_iter()
         .collect();
     prof.mark("tail");
+    report.input = Some(info);
     Analysis { report, exports, needs: module_map.needs(), prior: Prior(visitor.summaries) }
 }
 
@@ -384,6 +542,82 @@ fn exports_of(
         }
     }
     t
+}
+
+/// Which part of the input is parsed.
+enum Mask {
+    None,
+    /// Vue/Svelte: `<script>` blocks only.
+    Sfc,
+    /// HTML document: executable inline scripts only.
+    Html,
+}
+
+struct Plan {
+    source_type: SourceType,
+    language: &'static str,
+    mask: Mask,
+    /// Auto mode on a JavaScript-named input: a TypeScript retry is allowed on errors.
+    may_retry_typescript: bool,
+}
+
+fn input_plan(file: &str, src: &str, choice: LanguageChoice) -> Plan {
+    let plan = |source_type, language, mask, may_retry_typescript| Plan { source_type, language, mask, may_retry_typescript };
+    match choice {
+        LanguageChoice::Javascript => plan(SourceType::unambiguous(), "javascript", Mask::None, false),
+        LanguageChoice::Jsx => plan(SourceType::unambiguous().with_jsx(true), "jsx", Mask::None, false),
+        LanguageChoice::Typescript => plan(SourceType::ts(), "typescript", Mask::None, false),
+        LanguageChoice::Tsx => plan(SourceType::tsx(), "tsx", Mask::None, false),
+        LanguageChoice::Auto => {
+            let (st, sfc) = source_kind(file);
+            let ext = extension(file);
+            if sfc {
+                plan(st, "sfc", Mask::Sfc, false)
+            } else if matches!(ext.as_str(), "ts" | "mts" | "cts") {
+                plan(st, "typescript", Mask::None, false)
+            } else if ext == "tsx" {
+                plan(st, "tsx", Mask::None, false)
+            } else if matches!(ext.as_str(), "html" | "htm") || input::looks_like_html(src) {
+                plan(SourceType::unambiguous().with_jsx(true), "html", Mask::Html, false)
+            } else {
+                // `.js`, `.mjs`, `.cjs`, `.jsx`, no extension: JavaScript with JSX (as in 0.1)
+                plan(st, "javascript", Mask::None, true)
+            }
+        }
+    }
+}
+
+fn extension(file: &str) -> String {
+    let name = file.rsplit(['!', '/']).next().unwrap_or(file);
+    let name = name.split(['?', '#']).next().unwrap_or(name);
+    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// Keep only the bodies of executable inline `<script>` blocks of an HTML document (no `src`,
+/// type empty, JavaScript or `module`; JSON and other data blocks are left out); everything
+/// else becomes spaces (newlines kept), so offsets and lines point into the original file.
+/// A `;` after each block keeps separate scripts from running into each other.
+fn html_inline_scripts(src: &str) -> String {
+    static SCRIPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<script\b([^>]*)>(.*?)</script\s*>").unwrap());
+    static SRC_ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:^|\s)src\s*="#).unwrap());
+    static TYPE_ATTR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)(?:^|\s)type\s*=\s*["']?([^"'\s>]*)"#).unwrap());
+    let mut out: Vec<u8> = src.bytes().map(|b| if b == b'\n' { b'\n' } else { b' ' }).collect();
+    for c in SCRIPT.captures_iter(src) {
+        let attrs = &c[1];
+        let ty = TYPE_ATTR.captures(attrs).map(|t| t[1].to_ascii_lowercase()).unwrap_or_default();
+        let code = ty.is_empty() || ty.contains("javascript") || ty.contains("ecmascript") || ty == "module";
+        if SRC_ATTR.is_match(attrs) || !code {
+            continue;
+        }
+        let m = c.get(2).unwrap();
+        out[m.start()..m.end()].copy_from_slice(&src.as_bytes()[m.start()..m.end()]);
+        // `</script>` follows the body: its first byte is free for the separator.
+        if m.end() < out.len() {
+            out[m.end()] = b';';
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Parser settings for a file name. Bundles are scripts or modules (JSX on, so React

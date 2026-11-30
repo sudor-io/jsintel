@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
-use jsintel_analyze::{ModuleTable, Options, RECOMMENDED_STACK, analyze_linked};
-use jsintel_core::{Confidence, DomFlow, Endpoint, GraphqlOp, Library, Report};
+use jsintel_analyze::{EncodingChoice, LanguageChoice, MAX_SAFE_NESTING, ModuleTable, Options, RECOMMENDED_STACK};
+use jsintel_core::{AnalysisStatus, Confidence, Diagnostic, DomFlow, Endpoint, GraphqlOp, InputInfo, Library, Report};
 use jsintel_fetch::{CrawlConfig, CrawlStats, crawl, osv};
 use rayon::prelude::*;
 use style::paint;
@@ -42,6 +42,53 @@ impl ColorWhen {
 }
 
 #[derive(Copy, Clone, ValueEnum)]
+enum EncodingArg {
+    /// UTF-8 (BOM optional) or UTF-16 with a BOM; BOM-less UTF-16 by its byte pattern.
+    Auto,
+    #[value(name = "utf-8")]
+    Utf8,
+    #[value(name = "utf-16le")]
+    Utf16le,
+    #[value(name = "utf-16be")]
+    Utf16be,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum LanguageArg {
+    /// From the file name and content: HTML documents, TypeScript retry on parse errors.
+    Auto,
+    Javascript,
+    Typescript,
+    Jsx,
+    Tsx,
+}
+
+/// Highest `--max-file-size`. Peak memory measured at about 50 bytes per input byte (1.1 GB
+/// for a 20 MB bundle, 4.8 GB for 100 MB; README "Limits"), so 128 MiB needs about 6.5 GB.
+const MAX_FILE_SIZE_CAP: u64 = 128 << 20;
+
+fn file_size_arg(s: &str) -> Result<u64, String> {
+    let v = jsintel_analyze::parse_size(s)?;
+    if v > MAX_FILE_SIZE_CAP {
+        return Err(format!("{v} bytes is above the supported maximum of {MAX_FILE_SIZE_CAP} bytes (128 MiB; peak memory is about 50 bytes per input byte)"));
+    }
+    Ok(v)
+}
+
+fn nesting_arg(s: &str) -> Result<u64, String> {
+    let v: u64 = s.trim().parse().map_err(|_| format!("'{s}' is not a positive whole number"))?;
+    if v == 0 {
+        return Err("the nesting limit must be at least 1".into());
+    }
+    if v > MAX_SAFE_NESTING as u64 {
+        return Err(format!(
+            "{v} is above {MAX_SAFE_NESTING}, the deepest nesting verified safe for the parser (deeper input can overflow the stack and abort the process)"
+        ));
+    }
+    Ok(v)
+}
+
+#[derive(Copy, Clone, ValueEnum)]
 enum MinConf {
     Low,
     Medium,
@@ -70,6 +117,21 @@ struct Cli {
     /// Print secret values in full (redacted by default).
     #[arg(long)]
     show_secrets: bool,
+    /// Skip inputs larger than this (raw or decoded). Units: B, KB, MB, GB (10³…) or KiB,
+    /// MiB, GiB (2¹⁰…); default 20MiB = 20971520 bytes; at most 128MiB. Peak memory is
+    /// about 50 bytes per input byte.
+    #[arg(long, value_name = "SIZE", value_parser = file_size_arg, default_value = "20MiB")]
+    max_file_size: u64,
+    /// Skip inputs whose bracket nesting is deeper than this (default 10000; at most
+    /// 100000, half of the deepest nesting verified safe).
+    #[arg(long, value_name = "N", value_parser = nesting_arg, default_value_t = jsintel_analyze::DEFAULT_MAX_NESTING as u64)]
+    max_nesting_depth: u64,
+    /// Input encoding.
+    #[arg(long, value_enum, default_value_t = EncodingArg::Auto)]
+    encoding: EncodingArg,
+    /// Parse mode. A chosen mode is used as is, without fallbacks.
+    #[arg(long, value_enum, default_value_t = LanguageArg::Auto)]
+    language: LanguageArg,
     /// Coloured text output.
     #[arg(long, value_enum, default_value_t = ColorWhen::Auto, value_name = "WHEN")]
     color: ColorWhen,
@@ -193,6 +255,42 @@ fn collect(paths: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+/// An input read with a size limit.
+enum Input {
+    Bytes(Vec<u8>),
+    /// Over the limit: not kept in memory; size and SHA-256 from a streaming pass.
+    Oversized(u64, String),
+}
+
+/// Read at most `max` bytes into memory. A larger input (including one that grows while it
+/// is read) is streamed through SHA-256 instead, so its report still identifies it.
+fn read_bounded(p: &Path, max: u64) -> io::Result<Input> {
+    use sha2::{Digest, Sha256};
+    let mut r: Box<dyn Read> =
+        if p == Path::new("-") { Box::new(io::stdin().lock()) } else { Box::new(std::fs::File::open(p)?) };
+    let mut buf = Vec::new();
+    // `take(max + 1)`: one byte more than allowed tells "exactly at the limit" from "over".
+    (&mut r).take(max.saturating_add(1)).read_to_end(&mut buf)?;
+    if buf.len() as u64 <= max {
+        return Ok(Input::Bytes(buf));
+    }
+    let mut h = Sha256::new();
+    h.update(&buf);
+    let mut total = buf.len() as u64;
+    drop(buf);
+    let mut chunk = vec![0u8; 1 << 16];
+    loop {
+        let n = r.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&chunk[..n]);
+        total += n as u64;
+    }
+    let sha: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(Input::Oversized(total, sha))
+}
+
 fn read(p: &Path) -> io::Result<String> {
     let bytes = if p == Path::new("-") {
         let mut b = Vec::new();
@@ -305,6 +403,16 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
     writeln!(w)?;
     if let Some(why) = &r.skipped {
         writeln!(w, "  {} {why}", paint(style::SKIPPED, "[skipped]"))?;
+    }
+    if let Some(i) = &r.input {
+        let label = match i.status {
+            AnalysisStatus::Failed => "[failed]",
+            AnalysisStatus::Partial => "[partial]",
+            _ => "[input]",
+        };
+        for d in i.diagnostics.iter().filter(|d| d.code != "size-limit" && d.code != "nesting-limit") {
+            writeln!(w, "  {} {}", paint(style::SKIPPED, label), d.message)?;
+        }
     }
     for e in &r.endpoints {
         write_endpoint(w, e, &format!(" @{}:{}", e.location.line, e.location.column))?;
@@ -520,7 +628,25 @@ fn run(cli: Cli) -> i32 {
         },
         None => None,
     };
-    let opts = Options { show_secrets: cli.show_secrets, lib_db, ..Default::default() };
+    let opts = Options {
+        show_secrets: cli.show_secrets,
+        lib_db,
+        max_bytes: usize::try_from(cli.max_file_size).unwrap_or(usize::MAX),
+        max_nesting: cli.max_nesting_depth as usize,
+        encoding: match cli.encoding {
+            EncodingArg::Auto => EncodingChoice::Auto,
+            EncodingArg::Utf8 => EncodingChoice::Utf8,
+            EncodingArg::Utf16le => EncodingChoice::Utf16Le,
+            EncodingArg::Utf16be => EncodingChoice::Utf16Be,
+        },
+        language: match cli.language {
+            LanguageArg::Auto => LanguageChoice::Auto,
+            LanguageArg::Javascript => LanguageChoice::Javascript,
+            LanguageArg::Typescript => LanguageChoice::Typescript,
+            LanguageArg::Jsx => LanguageChoice::Jsx,
+            LanguageArg::Tsx => LanguageChoice::Tsx,
+        },
+    };
     let min = match cli.min_confidence {
         MinConf::Low => Confidence::Low,
         MinConf::Medium => Confidence::Medium,
@@ -583,23 +709,29 @@ fn run(cli: Cli) -> i32 {
         })
         .collect();
     files.sort_by(|a, b| b.1.cmp(&a.1));
-    let budget = ByteBudget::new(files.first().map_or(0, |f| f.1) + MIN_BUDGET);
+    // Concurrent analyses share one byte budget: a file over the default size (allowed by
+    // --max-file-size) runs with fewer others, not alongside them.
+    let budget = ByteBudget::new(files.first().map_or(0, |f| f.1.min(opts.max_bytes as u64)) + MIN_BUDGET);
     let none = ModuleTable::default();
     let analysed: Vec<_> = files
         .par_iter()
         // One file per task: with the list sorted by size, rayon's default halving would
         // hand whole runs of big files to one thread.
         .with_max_len(1)
-        .filter_map(|(p, size)| match read(p) {
-            Ok(src) => {
-                let _held = budget.acquire(*size);
-                let a = analyze_linked(&p.display().to_string(), &src, &opts, &none);
-                let keep = !a.needs.is_empty();
-                Some((a, keep.then_some(src)))
-            }
-            Err(e) => {
-                eprintln!("jsintel: {}: {e}", p.display());
-                None
+        .map(|(p, size)| {
+            let name = p.display().to_string();
+            match read_bounded(p, opts.max_bytes as u64) {
+                Ok(Input::Bytes(bytes)) => {
+                    let _held = budget.acquire(*size);
+                    let (a, text) = jsintel_analyze::analyze_bytes(&name, &bytes, &opts, &none);
+                    let keep = !a.needs.is_empty();
+                    Ok((a, keep.then_some(text)))
+                }
+                Ok(Input::Oversized(n, sha)) => Err(Box::new(jsintel_analyze::oversized(&name, n, sha, &opts))),
+                Err(e) => {
+                    eprintln!("jsintel: {name}: {e}");
+                    Err(Box::new(failed(&name, &e.to_string(), &opts)))
+                }
             }
         })
         .collect();
@@ -607,9 +739,15 @@ fn run(cli: Cli) -> i32 {
     // again with those files' exports.
     let mut table = ModuleTable::default();
     let mut pending = Vec::new();
-    for (a, src) in analysed {
-        table.extend(a.exports);
-        pending.push((a.report, a.needs, a.prior, src));
+    let mut unread = Vec::new();
+    for x in analysed {
+        match x {
+            Ok((a, src)) => {
+                table.extend(a.exports);
+                pending.push((a.report, a.needs, a.prior, src));
+            }
+            Err(report) => unread.push(*report),
+        }
     }
     let mut reports: Vec<Report> = pending
         .into_par_iter()
@@ -623,6 +761,14 @@ fn run(cli: Cli) -> i32 {
     let routes: BTreeSet<String> = reports.iter().flat_map(|r| r.routes.iter().cloned()).collect();
     for r in &mut reports {
         jsintel_analyze::drop_client_routes(&mut r.endpoints, &routes);
+    }
+    reports.extend(unread);
+    let (total, failed_n) = (reports.len(), reports.iter().filter(|r| r.status() == AnalysisStatus::Failed).count());
+    let incomplete = reports.iter().filter(|r| r.status() != AnalysisStatus::Complete).count();
+    if total > 0 && failed_n == total && loaded.is_empty() {
+        code = worse(code, 1);
+    } else if incomplete > 0 {
+        code = worse(code, 4);
     }
     reports.extend(loaded);
     reports.sort_by(|a, b| a.file.cmp(&b.file));
@@ -680,7 +826,7 @@ fn run(cli: Cli) -> i32 {
                 Ok(u) => seeds.push(u),
                 Err(e) => {
                     eprintln!("jsintel: {u}: {e}");
-                    code = 2;
+                    code = worse(code, 2);
                 }
             }
         }
@@ -718,12 +864,17 @@ fn run(cli: Cli) -> i32 {
             include_vendor: cli.include_vendor,
             headers,
             analyze: opts.clone(),
+            max_bytes: opts.max_bytes,
             osv: cli.osv.then(|| osv::OSV_API.to_string()),
             ..Default::default()
         };
         let mut summary = Summary::default();
         let mut broken = false;
+        let mut crawl_incomplete = 0usize;
         let result = rt.block_on(crawl(seeds, cfg, |mut r| {
+            if r.status() != AnalysisStatus::Complete {
+                crawl_incomplete += 1;
+            }
             if broken {
                 return;
             }
@@ -743,12 +894,14 @@ fn run(cli: Cli) -> i32 {
                 let _ = w.flush();
                 print_stats(&stats);
                 if stats.pages + stats.scripts == 0 {
-                    code = 1;
+                    code = worse(code, 1);
+                } else if crawl_incomplete > 0 {
+                    code = worse(code, 4);
                 }
             }
             Err(e) => {
                 eprintln!("jsintel: {e}");
-                code = 2;
+                code = worse(code, 2);
             }
         }
     }
@@ -761,10 +914,38 @@ fn run(cli: Cli) -> i32 {
                 writeln!(w)
             }),
         };
+        // Changes are reported, but an incomplete or failed run takes precedence (4, 1, 2).
         if written.is_ok() && !items.is_empty() && code == 0 {
             code = 3;
         }
     }
     let _ = w.flush();
     code
+}
+
+/// Exit codes by precedence: 2 invalid invocation > 1 failure > 4 partial > 3 changes > 0.
+fn worse(a: i32, b: i32) -> i32 {
+    let rank = |c: i32| match c {
+        0 => 0,
+        3 => 1,
+        4 => 2,
+        1 => 3,
+        _ => 4,
+    };
+    if rank(b) > rank(a) { b } else { a }
+}
+
+/// A report for an input that could not be read.
+fn failed(file: &str, why: &str, opts: &Options) -> Report {
+    Report {
+        file: file.to_string(),
+        input: Some(InputInfo {
+            status: AnalysisStatus::Failed,
+            max_bytes: opts.max_bytes as u64,
+            max_nesting: opts.max_nesting as u64,
+            diagnostics: vec![Diagnostic { code: "read-error".into(), message: format!("could not read: {why}") }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
