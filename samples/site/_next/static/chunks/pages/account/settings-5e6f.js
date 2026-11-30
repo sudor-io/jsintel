@@ -1,0 +1,1 @@
+(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[11],{7:function(e,t,n){t.save=function(e){return fetch("/api/account/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:e.email,mfa:e.mfa})})},t.revoke=function(e){return n(88).Z.deleteToken(e.id)}}}]);

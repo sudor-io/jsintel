@@ -1,0 +1,26 @@
+[package]
+name = "jsintel-analyze"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aho-corasick = "1.1.5"
+base64 = "0.23.1"
+jsintel-core = { version = "0.1.0", path = "../jsintel-core" }
+oxc_allocator = "0.75.0"
+oxc_ast = "0.75.0"
+oxc_ast_visit = "0.75.0"
+oxc_index = "3.1.0"
+oxc_parser = "0.75.0"
+oxc_semantic = "0.75.0"
+oxc_span = "0.75.0"
+oxc_syntax = "0.75.0"
+regex = "1.13.2"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11.0"
+
+[dev-dependencies]
+serde_json.workspace = true

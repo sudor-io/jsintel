@@ -1,0 +1,6 @@
+Required Notice: Copyright (c) 2026 The JSIntel Authors
+
+JSIntel is licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE.md,
+https://polyformproject.org/licenses/noncommercial/1.0.0). Third-party components keep their
+own licences; building JSIntel downloads the Rust crates pinned in Cargo.lock, each under its
+own licence.

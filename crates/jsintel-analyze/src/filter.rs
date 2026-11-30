@@ -1,0 +1,223 @@
+//! Heuristics for "does this string look like an endpoint?".
+
+const STATIC_EXT: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".bmp", ".woff",
+    ".woff2", ".ttf", ".eot", ".otf", ".css", ".scss", ".less", ".mp4", ".webm", ".mp3",
+];
+
+const BARE_PREFIXES: &[&str] = &[
+    "api/", "rest/", "graphql", "admin/", "internal/", "auth/", "oauth/", "oauth2/", "v1/",
+    "v2/", "v3/", "v4/", "rpc/", "ajax/", "ws/",
+];
+
+pub fn is_absolute(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    ["http://", "https://", "ws://", "wss://"].iter().any(|p| l.starts_with(p))
+}
+
+/// True for absolute URLs and plausible server paths. Holes render as `{x}` and are allowed.
+///
+/// Also accepted: a path behind an unknown base (`{origin}/api/v1/books/{id}`) and a relative
+/// REST path that is being built from a value (`Audio/{id}/universal`): the hole shows the
+/// string is assembled into a URL.
+pub fn looks_like_endpoint(s: &str) -> bool {
+    let s = s.trim();
+    // `config.get("url") + "application/" + id + "/message"`: a base that already ends with a
+    // slash, then a relative REST path of at least two segments.
+    if let Some(rest) = after_leading_holes(s) {
+        if relative_rest(rest, false) {
+            return true;
+        }
+    }
+    if let Some(rest) = strip_leading_holes(s) {
+        // Behind an unknown base the rest must name something: `/{param}` alone does not.
+        let literal_word = rest.split('/').any(|g| !g.starts_with('{') && g.chars().filter(char::is_ascii_alphabetic).count() >= 2);
+        return rest.len() > 1 && literal_word && looks_like_endpoint(rest);
+    }
+    if relative_rest(s, true) {
+        return true;
+    }
+    if s.len() < 2 || s.len() > 2048 || s.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if is_absolute(s) {
+        // Needs a host with a dot, `localhost` or a hole.
+        let rest = s.split_once("://").map(|x| x.1).unwrap_or("");
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let looks_like_xml_ns = host.ends_with("w3.org") || host.ends_with("xmlsoap.org");
+        return !host.is_empty()
+            && !looks_like_xml_ns
+            && (host.contains('.') || host.starts_with("localhost") || host.contains('{'));
+    }
+    if s.starts_with("//") {
+        return s[2..].split('/').next().is_some_and(|h| h.contains('.'));
+    }
+    let lower = s.to_ascii_lowercase();
+    let path_like = s.starts_with('/') || BARE_PREFIXES.iter().any(|p| lower.starts_with(p));
+    if !path_like {
+        return false;
+    }
+    // Regex-ish, glob-ish or markup-ish text. A trailing `/*` is the standard router
+    // wildcard (`useMatch("/:owner/:repo/pulls/*")`), not a glob.
+    let body = s.strip_suffix("/*").unwrap_or(s);
+    if body.contains(['^', '$', '\\', '|', '*', '<', '>', '"', '\'', '`', '[', ']']) {
+        return false;
+    }
+    if !s.chars().any(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    let path = lower.split(['?', '#']).next().unwrap_or("");
+    if STATIC_EXT.iter().any(|e| path.ends_with(e)) {
+        return false;
+    }
+    true
+}
+
+/// `{base}application/{id}` → `application/{id}` (the rest starts with a letter).
+fn after_leading_holes(s: &str) -> Option<&str> {
+    let mut rest = s;
+    while rest.starts_with('{') {
+        let close = rest.find('}')?;
+        rest = &rest[close + 1..];
+    }
+    (rest.len() < s.len() && rest.starts_with(|c: char| c.is_ascii_alphabetic())).then_some(rest)
+}
+
+/// `{base}/api/x` → `/api/x`; `{a}{b}/x` → `/x`. None when the string does not start with a
+/// hole followed by a slash.
+fn strip_leading_holes(s: &str) -> Option<&str> {
+    let mut rest = s;
+    while rest.starts_with('{') {
+        let close = rest.find('}')?;
+        rest = &rest[close + 1..];
+    }
+    (rest.len() < s.len() && rest.starts_with('/') && !rest.starts_with("//")).then_some(rest)
+}
+
+/// MIME top-level types: `audio/mpeg` is a type, `Audio/{id}/universal` a path.
+const MIME_TYPES: &[&str] = &["text", "image", "application", "audio", "video", "font", "multipart", "model", "message"];
+/// `and/or`, `true/false`, `yes/no`, `on/off`, `w/o`, `n/a`.
+const NOT_PATH_FIRST: &[&str] = &["and", "true", "false", "yes", "no", "on", "off", "w", "n"];
+
+/// A relative REST path: `Users/{id}/Items`, `Collections/{id}`, `Environment/Drives`.
+/// Segments are words or holes, the first is a word that is not a MIME type, one word has
+/// 3+ letters, and there are at least two segments. With `need_hole`, one segment must be a
+/// hole (a value is being built into it); without, the caller has other evidence (an argument
+/// of a URL-building function).
+pub fn relative_rest(s: &str, need_hole: bool) -> bool {
+    if s.starts_with('/') || s.starts_with('.') || s.contains("://") || s.contains(char::is_whitespace) {
+        return false;
+    }
+    let path = s.split(['?', '#']).next().unwrap_or("");
+    let segs: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    if segs.len() < 2 && !(path.ends_with('/') && need_hole && s.contains('{')) {
+        return false;
+    }
+    let is_hole = |g: &str| g.len() >= 2 && g.starts_with('{') && g.ends_with('}') && !g[1..g.len() - 1].contains(['{', '}']);
+    let is_word = |g: &str| {
+        g.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && g.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    };
+    if segs.iter().any(|g| !(is_hole(g) || is_word(g))) || !is_word(segs[0]) {
+        return false;
+    }
+    let first = segs[0].to_ascii_lowercase();
+    if NOT_PATH_FIRST.contains(&first.as_str()) || (segs.len() == 2 && MIME_TYPES.contains(&first.as_str())) {
+        return false;
+    }
+    // YYYY/MM/DD and similar format strings: all segments short upper-case letters.
+    if segs.iter().all(|g| g.len() <= 4 && g.chars().all(|c| c.is_ascii_uppercase())) {
+        return false;
+    }
+    if !segs.iter().any(|g| !is_hole(g) && g.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 3) {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    if STATIC_EXT.iter().any(|e| lower.ends_with(e)) || lower.ends_with(".js") || lower.ends_with(".mjs") {
+        return false;
+    }
+    !need_hole || segs.iter().any(|g| is_hole(g)) || (path.ends_with('/') && s.contains('{'))
+}
+
+/// A string naming a JavaScript file we could fetch: `static/js/12.ab.chunk.js`,
+/// `./Admin-3f2a.js`, `https://cdn.example.com/app.mjs`. Bare names (`react.js`)
+/// are too ambiguous and are ignored.
+pub fn is_script_ref(s: &str) -> bool {
+    let path = s.split(['?', '#']).next().unwrap_or("");
+    s.len() < 1024
+        && (path.ends_with(".js") || path.ends_with(".mjs"))
+        && path.contains('/')
+        && !s.contains(|c: char| c.is_whitespace() || matches!(c, '{' | '}' | '"' | '\'' | '<' | '>' | '*' | '\\'))
+        && !path.contains("node_modules/")
+}
+
+/// Host part of an absolute URL, unless it is (partly) unresolved.
+pub fn host_of(url: &str) -> Option<String> {
+    let rest = if is_absolute(url) {
+        url.split_once("://")?.1
+    } else {
+        url.strip_prefix("//")?
+    };
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit('@').next()?;
+    let host = host.split(':').next()?.to_ascii_lowercase();
+    (!host.is_empty() && !host.contains('{') && host.contains('.')).then_some(host)
+}
+
+/// Query keys present in a URL template (`/a?x=1&y={y}` → `x`, `y`).
+pub fn query_keys(url: &str) -> Vec<String> {
+    let Some((_, q)) = url.split_once('?') else { return Vec::new() };
+    q.split('#')
+        .next()
+        .unwrap_or("")
+        .split('&')
+        .filter_map(|kv| kv.split('=').next())
+        .filter(|k| !k.is_empty() && !k.contains('{'))
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_heuristics() {
+        for ok in ["/api/users", "/v2/orders/{id}", "https://api.example.com/x", "api/v1/me", "//cdn.example.com/a"] {
+            assert!(looks_like_endpoint(ok), "{ok}");
+        }
+        for no in ["/", "application/json", "/^\\d+$/", "/img/logo.png", "a b", "/123", "http://www.w3.org/2000/svg", "text/html"] {
+            assert!(!looks_like_endpoint(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn unknown_base_and_relative_paths() {
+        for ok in ["{r.originNoSlash}/api/v1/books/{e}/manifest", "{base}{x}/users", "Audio/{e.Id}/universal", "Collections/{n}/Items", "Users/{id}", "{config.url}application/{id}/message", "{base}client/{id}"] {
+            assert!(looks_like_endpoint(ok), "{ok}");
+        }
+        for no in ["{t}/{param}", "{a}", "{prefix}Button", "{base}message", "Next/Previous", "and/or", "YYYY/MM/DD", "image/{fmt}", "@babel/runtime/helpers/esm", "components/{x}.js", "{x}//cdn"] {
+            assert!(!looks_like_endpoint(no), "{no}");
+        }
+        assert!(relative_rest("Environment/DefaultDirectoryBrowser", false));
+        assert!(!relative_rest("Environment/DefaultDirectoryBrowser", true));
+        assert!(!relative_rest("text/plain", false));
+    }
+
+    #[test]
+    fn script_refs() {
+        for ok in ["static/js/12.ab.chunk.js", "./Admin-3f2a.js", "/assets/index-x.mjs?v=1", "https://cdn.example.com/a/app.js"] {
+            assert!(is_script_ref(ok), "{ok}");
+        }
+        for no in ["react.js", "a b/c.js", "/x.css", "lib/node_modules/x/index.js", "/api/users"] {
+            assert!(!is_script_ref(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn hosts_and_query() {
+        assert_eq!(host_of("https://user@api.example.com:8443/x").as_deref(), Some("api.example.com"));
+        assert_eq!(host_of("https://{env}.example.com/x"), None);
+        assert_eq!(query_keys("/s?q={q}&page=2"), vec!["q", "page"]);
+    }
+}

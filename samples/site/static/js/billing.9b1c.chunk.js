@@ -1,0 +1,1 @@
+(self.webpackChunkshop=self.webpackChunkshop||[]).push([[305],{60:function(e,t,n){t.invoices=function(e){return n(1).client.get("/billing/invoices",{params:{year:e}})};var k="sk_live_51HxQ2bExampleKeyNotRealAbCdEf12"}}]);

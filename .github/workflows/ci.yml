@@ -1,0 +1,22 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        rust: ["1.85.0", "stable"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: rustup toolchain install ${{ matrix.rust }} --profile minimal && rustup default ${{ matrix.rust }}
+      - name: Build
+        run: cargo build --release --locked
+      - name: Tests
+        run: cargo test --release --locked
+      - name: Smoke test on samples
+        run: ./target/release/jsintel -f jsonl samples/ > /dev/null

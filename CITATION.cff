@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use JSIntel, please cite it as below."
+title: "JSIntel: static JavaScript analysis for attack-surface discovery"
+type: software
+version: "0.1.0"
+date-released: "2026-11-30"
+license: "PolyForm-Noncommercial-1.0.0"
+authors:
+  - name: "The JSIntel Authors"
+repository-code: "https://github.com/sudor-io/jsintel"
+keywords:
+  - JavaScript
+  - static analysis
+  - attack surface
+  - API discovery
+  - secrets detection

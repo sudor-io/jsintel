@@ -1,0 +1,1 @@
+{"version": 3, "mappings": "", "sources": ["webpack://shop/./src/admin/AuditLog.tsx"], "sourcesContent": ["export const loadAudit = (page) => fetch(`/api/v3/admin/audit-log?page=${page}`);\n"]}

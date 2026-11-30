@@ -1,0 +1,312 @@
+//! Bundle structure: what else can this bundle load, and which client routes exist.
+//!
+//! - webpack: the runtime has a one-argument "chunk filename" function, e.g.
+//!   `r.u = e => "static/js/" + ({179:"admin"}[e] || e) + "." + {179:"3f2a",305:"9b1c"}[e] + ".chunk.js"`.
+//!   We evaluate it for every chunk id found in its lookup tables, which lists *every*
+//!   lazy chunk, including pages the UI never links to.
+//! - webpack public path: `r.p = "/static/"`.
+//! - Next.js `_buildManifest.js`: page routes and their chunk files.
+//! - Router configs: `{ path: "/admin", children: [{ path: "users" }] }` → `/admin/users`.
+
+use std::collections::{BTreeSet, HashSet};
+
+use jsintel_core::{ScriptRef, ScriptSource};
+use oxc_ast::ast::{
+    ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, Expression, FormalParameters,
+    Function, FunctionBody, LogicalOperator, ObjectExpression, ObjectProperty, ObjectPropertyKind,
+    Statement, StringLiteral,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::scope::ScopeFlags;
+
+use crate::tpl::unwrap;
+
+/// Never enumerate more than this many chunks from one function.
+const MAX_CHUNKS: usize = 20_000;
+
+#[derive(Default)]
+pub struct Structure {
+    pub scripts: BTreeSet<ScriptRef>,
+    pub routes: BTreeSet<String>,
+    pub public_path: Option<String>,
+}
+
+pub struct StructureVisitor {
+    pub out: Structure,
+    /// Route objects already handled as children of a parent route.
+    done_routes: HashSet<u32>,
+    /// The file is a Next.js build/SSG manifest.
+    next_manifest: bool,
+}
+
+impl StructureVisitor {
+    pub fn new(src: &str) -> Self {
+        StructureVisitor {
+            out: Structure::default(),
+            done_routes: HashSet::new(),
+            next_manifest: src.contains("__BUILD_MANIFEST") || src.contains("__SSG_MANIFEST"),
+        }
+    }
+
+    fn try_chunk_fn(&mut self, params: &FormalParameters, body: &FunctionBody, arrow_expr: bool) {
+        if params.items.len() != 1 || params.rest.is_some() {
+            return;
+        }
+        let Some(param) = params.items[0].pattern.get_identifier_name() else { return };
+        let ret = match body.statements.as_slice() {
+            [Statement::ReturnStatement(r)] => r.argument.as_ref(),
+            [Statement::ExpressionStatement(s)] if arrow_expr => Some(&s.expression),
+            _ => None,
+        };
+        let Some(ret) = ret else { return };
+
+        let mut keys = BTreeSet::new();
+        collect_keys(ret, &param, &mut keys, 0);
+        if keys.is_empty() {
+            return;
+        }
+        let mut found = Vec::new();
+        for key in keys.iter().take(MAX_CHUNKS) {
+            if let Some(name) = eval(ret, &param, key, 0) {
+                let path = name.split(['?', '#']).next().unwrap_or("");
+                if path.ends_with(".js") || path.ends_with(".mjs") {
+                    found.push(name);
+                }
+            }
+        }
+        // Require most keys to produce a script, so random lookup helpers don't match.
+        if found.len() * 2 >= keys.len().min(MAX_CHUNKS) {
+            for url in found {
+                self.out.scripts.insert(ScriptRef { url, source: ScriptSource::WebpackChunk });
+            }
+        }
+    }
+}
+
+/// Keys of every object literal indexed by `param` (`{1:"a"}[e]`).
+fn collect_keys(e: &Expression, param: &str, keys: &mut BTreeSet<String>, depth: u8) {
+    if depth > 32 {
+        return;
+    }
+    let d = depth + 1;
+    match unwrap(e) {
+        Expression::ComputedMemberExpression(m) => {
+            if let (Expression::ObjectExpression(obj), Expression::Identifier(id)) =
+                (unwrap(&m.object), unwrap(&m.expression))
+            {
+                if id.name == param {
+                    keys.extend(object_entries(obj).into_iter().map(|(k, _)| k));
+                }
+            }
+        }
+        Expression::BinaryExpression(b) => {
+            collect_keys(&b.left, param, keys, d);
+            collect_keys(&b.right, param, keys, d);
+        }
+        Expression::LogicalExpression(l) => {
+            collect_keys(&l.left, param, keys, d);
+            collect_keys(&l.right, param, keys, d);
+        }
+        Expression::TemplateLiteral(t) => {
+            for x in &t.expressions {
+                collect_keys(x, param, keys, d);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn object_entries<'b, 'a>(obj: &'b ObjectExpression<'a>) -> Vec<(String, &'b Expression<'a>)> {
+    obj.properties
+        .iter()
+        .filter_map(|p| match p {
+            ObjectPropertyKind::ObjectProperty(p) if !p.computed => {
+                Some((p.key.static_name()?.to_string(), &p.value))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Evaluate the chunk-filename expression for one chunk id.
+fn eval(e: &Expression, param: &str, key: &str, depth: u8) -> Option<String> {
+    if depth > 32 {
+        return None;
+    }
+    let d = depth + 1;
+    match unwrap(e) {
+        Expression::StringLiteral(s) => Some(s.value.to_string()),
+        Expression::NumericLiteral(n) => Some(if n.value.fract() == 0.0 {
+            format!("{}", n.value as i64)
+        } else {
+            n.value.to_string()
+        }),
+        Expression::Identifier(id) if id.name == param => Some(key.to_string()),
+        Expression::BinaryExpression(b)
+            if b.operator == oxc_syntax::operator::BinaryOperator::Addition =>
+        {
+            Some(eval(&b.left, param, key, d)? + &eval(&b.right, param, key, d)?)
+        }
+        Expression::LogicalExpression(l) if l.operator == LogicalOperator::Or => {
+            eval(&l.left, param, key, d).or_else(|| eval(&l.right, param, key, d))
+        }
+        Expression::ComputedMemberExpression(m) => {
+            let (Expression::ObjectExpression(obj), Expression::Identifier(id)) =
+                (unwrap(&m.object), unwrap(&m.expression))
+            else {
+                return None;
+            };
+            if id.name != param {
+                return None;
+            }
+            object_entries(obj)
+                .into_iter()
+                .find(|(k, _)| k == key)
+                .and_then(|(_, v)| eval(v, param, key, d))
+        }
+        Expression::TemplateLiteral(t) => {
+            let mut out = String::new();
+            for (i, q) in t.quasis.iter().enumerate() {
+                out.push_str(q.value.cooked.as_ref().unwrap_or(&q.value.raw));
+                if let Some(x) = t.expressions.get(i) {
+                    out.push_str(&eval(x, param, key, d)?);
+                }
+            }
+            Some(out)
+        }
+        // `r.p + "static/js/…"`: the public path is resolved separately by the crawler.
+        Expression::StaticMemberExpression(m) if m.property.name == "p" => Some(String::new()),
+        _ => None,
+    }
+}
+
+/// Keys that mark an object with a `path` as a route definition (React Router, Vue
+/// Router, Angular), so relative paths like `path: "settings"` can be trusted.
+const ROUTE_KEYS: &[&str] = &[
+    "component", "element", "children", "loadChildren", "loadComponent", "redirectTo",
+    "Component", "lazy", "canActivate", "meta", "pathMatch", "index", "errorElement",
+];
+
+fn route_join(prefix: &str, path: &str) -> String {
+    let path = path.trim();
+    let joined = if path.starts_with('/') {
+        path.to_string()
+    } else if path.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{}/{}", prefix.trim_end_matches('/'), path)
+    };
+    if joined.is_empty() { "/".into() } else { joined }
+}
+
+impl StructureVisitor {
+    /// Record a route object and, recursively, its children with the joined path.
+    fn route_object(&mut self, obj: &ObjectExpression, prefix: &str, depth: u8) {
+        if depth > 16 || !self.done_routes.insert(obj.span.start) {
+            return;
+        }
+        let entries = object_entries(obj);
+        let path = entries.iter().find(|(k, _)| k == "path").and_then(|(_, v)| const_string(v));
+        let is_route_obj = entries.iter().any(|(k, _)| ROUTE_KEYS.contains(&k.as_str()));
+        let full = match &path {
+            Some(p) if p.starts_with('/') || is_route_obj || depth > 0 => route_join(prefix, p),
+            _ => prefix.to_string(),
+        };
+        // Wildcard routes (`/goto/*`) are real; a bare catch-all (`/*`, `**`) says nothing.
+        let rest = full.trim_start_matches('/');
+        let catch_all = !rest.is_empty() && rest.chars().all(|c| c == '*');
+        if path.is_some() && !catch_all && !full.contains([' ', '"', '\'']) && is_route(&full) {
+            self.out.routes.insert(full.clone());
+        }
+        if let Some((_, children)) = entries.iter().find(|(k, _)| k == "children") {
+            if let Expression::ArrayExpression(arr) = unwrap(children) {
+                for el in &arr.elements {
+                    if let Some(Expression::ObjectExpression(child)) = el.as_expression().map(unwrap) {
+                        self.route_object(child, &full, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `"x"`, or `` `x` `` without substitutions (esbuild/Rolldown emit backticks for plain strings).
+fn const_string(e: &Expression) -> Option<String> {
+    match unwrap(e) {
+        Expression::StringLiteral(s) => Some(s.value.to_string()),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+            t.quasis.first().map(|q| q.value.cooked.as_ref().unwrap_or(&q.value.raw).to_string())
+        }
+        _ => None,
+    }
+}
+
+fn is_route(s: &str) -> bool {
+    s.starts_with('/')
+        && s.len() < 512
+        && !s.starts_with("//")
+        && !s.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '\\'))
+}
+
+impl<'a> Visit<'a> for StructureVisitor {
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        if let Some(body) = &it.body {
+            self.try_chunk_fn(&it.params, body, false);
+        }
+        walk::walk_function(self, it, flags);
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        self.try_chunk_fn(&it.params, &it.body, it.expression);
+        walk::walk_arrow_function_expression(self, it);
+    }
+
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        // webpack public path: `r.p = "/static/"` (always ends with "/" or is empty).
+        if let AssignmentTarget::StaticMemberExpression(m) = &it.left {
+            if m.property.name == "p" {
+                if let Expression::StringLiteral(s) = unwrap(&it.right) {
+                    let v = s.value.as_str();
+                    if (v.is_empty() || v.ends_with('/')) && !v.contains(char::is_whitespace) {
+                        self.out.public_path = Some(v.to_string());
+                    }
+                }
+            }
+        }
+        walk::walk_assignment_expression(self, it);
+    }
+
+    fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
+        let has_path = object_entries(it).iter().any(|(k, _)| k == "path");
+        if has_path && !self.done_routes.contains(&it.span.start) {
+            self.route_object(it, "", 0);
+        }
+        walk::walk_object_expression(self, it);
+    }
+
+    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+        if !it.computed {
+            if let Some(key) = it.key.static_name() {
+                // Next.js build manifest: { "/admin/[id]": [chunks…], sortedPages: [...] }
+                if self.next_manifest && is_route(&key) && !key.starts_with("/_") {
+                    self.out.routes.insert(key.to_string());
+                }
+            }
+        }
+        walk::walk_object_property(self, it);
+    }
+
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        if self.next_manifest {
+            let v = it.value.as_str();
+            if v.starts_with("static/") && v.ends_with(".js") {
+                self.out.scripts.insert(ScriptRef {
+                    url: v.to_string(),
+                    source: ScriptSource::NextManifest,
+                });
+            } else if is_route(v) && !v.starts_with("/_") {
+                self.out.routes.insert(v.to_string()); // sortedPages entries
+            }
+        }
+    }
+}

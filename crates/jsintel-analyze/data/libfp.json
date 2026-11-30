@@ -1,0 +1,2050 @@
+{
+ "built_from": "npm registry, training split from select.py",
+ "libraries": {
+  "@popperjs/core": {
+   "anchors": [
+    "]?t.modifiersData[",
+    "].indexOf(i)?-1:1,s=",
+    ",t.transform=",
+    "].indexOf(i)?",
+    "],Math.min(n,n-r[",
+    ",n.transform=",
+    ",l-=v.clientHeight-o.height,l*=c?1:-1),",
+    ",u-=b.clientHeight-o.height,u*=p?1:-1),",
+    ":o[r]-=t[i]/2-n[i]/2;break;case",
+    ":r[o]-=t[i]/2-n[i]/2;break;case",
+    ",d-=w[x]-r.height,d*=l?1:-1),",
+    ",u-=b[w]-o.height,u*=p?1:-1),",
+    "].includes(e)?1:-1,r=[",
+    "),O=f.hasOwnProperty(",
+    "].includes(i)?-1:1,s=",
+    "].includes(m),g=v?",
+    "],Math.min(r,r-n[",
+    "].indexOf(b),O=w?",
+    "].indexOf(h),y=g?",
+    "].indexOf(v),w=x?",
+    "].indexOf(y),O=w?",
+    "].indexOf(e)>=0?",
+    "),C={placement:",
+    "),F={placement:",
+    "),V={placement:",
+    "].includes(e)?",
+    "].includes(i)?",
+    "eventListeners",
+    "].indexOf(s)?",
+    "]={padding:B(",
+    "]={padding:D(",
+    "]={padding:L(",
+    "]={padding:k(",
+    "]},ae={name:",
+    "]},ee={name:",
+    "]},ie={name:",
+    "]},oe={name:",
+    "]},re={name:",
+    "},F=[{name:",
+    "},U={start:"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "2.0.0",
+    "2.10.1",
+    "2.11.8",
+    "2.2.2",
+    "2.4.4",
+    "2.8.2"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "@popperjs/core"
+   ]
+  },
+  "alpinejs": {
+   "anchors": [
+    "):e.style.removeProperty(",
+    "?e.removeAttribute(",
+    "opacity, transform",
+    "formnovalidate",
+    "invalid-wait",
+    "x-for key cannot be an object, it must be a string or an integer",
+    "x-teleport can only be used on a <template> tag",
+    "allowpaymentrequest",
+    ":\"\";console.warn(",
+    "?e.item.replace(",
+    "allowfullscreen",
+    "Expression: \"",
+    ",spacebar:",
+    ",async,autofocus,autoplay,controls,default,defer,disabled,hidden,loop,open,required,reversed,scoped,seamless,checked,muted,multiple,selected",
+    "==document.readyState?document.addEventListener(",
+    " is available. Did you forget to add ",
+    "regeneratorRuntime = r",
+    "suspendedYield",
+    "AlpineJS Warning: \"x-created\" is deprecated and will be removed in the next major version. Use \"x-init\" instead.",
+    ".startsWith,min$5=Math.min,CORRECT_IS_REGEXP_LOGIC=correctIsRegexpLogic(",
+    " is deprecated and will be removed in the next major version. Use ",
+    ",context.arg=void 0,maybeInvokeDelegate(delegate,context),",
+    ",voidElements[tagName]?s:s+getInnerHTML(node,callback)+",
+    "].includes(attrName)?value?el.setAttribute(attrName,",
+    "),first:{opacity:0,scale:modifierValue(modifiers,",
+    "generateExpressionForXModelListener",
+    "].includes(t)?n?e.setAttribute(t,",
+    "parseFloat($event.target.value)",
+    "$event.target.checked",
+    ",n.arg=new TypeError(",
+    "==typeof o?t.push(n+"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.0.0",
+    "1.12.0",
+    "3.0.1",
+    "3.14.0",
+    "3.17.5",
+    "3.8.1"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": []
+  },
+  "angular": {
+   "anchors": [
+    "Sunday Monday Tuesday Wednesday Thursday Friday Saturday",
+    ",priority:600,terminal:!0,restrict:",
+    "$includeContentRequested",
+    "$locationChangeSuccess",
+    "is an unexpected token",
+    "$$sanitizeUriProvider",
+    "$includeContentLoaded",
+    "$locationChangeStart",
+    "$)/g,\"\").replace(/",
+    ").replace(/%2B/gi,"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.2.30",
+    "1.2.4",
+    "1.4.1",
+    "1.5.10",
+    "1.8.3"
+   ],
+   "version_keys": [
+    "full",
+    "angularVersion"
+   ],
+   "version_max_distance": 14764,
+   "version_nearest": true,
+   "version_nearest_checked": "5/5",
+   "version_phrases": [
+    "angularjs",
+    "errors.angularjs.org/"
+   ]
+  },
+  "axios": {
+   "anchors": [
+    "application/x-www-form-urlencoded;charset=utf-8",
+    " and will be removed in the near future",
+    "ERR_BAD_OPTION_VALUE",
+    "if-unmodified-since",
+    "proxy-authorization",
+    ").replace(/%5B/gi,",
+    ").replace(/%5D/gi,",
+    "if-modified-since",
+    "setRequestHeader",
+    "timeout exceeded",
+    "ERR_BAD_OPTION",
+    "content-length",
+    "last-modified",
+    "+e.timeout+",
+    ",e.onDownloadProgress),",
+    ",e),{href:s.href,protocol:s.protocol?s.protocol.replace(/:$/,",
+    ",t),{href:o.href,protocol:o.protocol?o.protocol.replace(/:$/,",
+    ",hostname:o.hostname,port:o.port,pathname:",
+    ",hostname:s.hostname,port:s.port,pathname:",
+    ",hash:o.hash?o.hash.replace(/^#/,",
+    ",hash:s.hash?s.hash.replace(/^#/,",
+    "You must pass an array to all.",
+    "),document.cookie=c.join(",
+    "),document.cookie=u.join("
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.1.0",
+    "0.15.1",
+    "0.27.2",
+    "1.21.1",
+    "1.3.3",
+    "1.8.2"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": [
+    "axios"
+   ]
+  },
+  "backbone": {
+   "anchors": [
+    ". Some possible customizations could be:\n  //\n  // * Use ",
+    "s representation on the server -- if you",
+    "Cannot sort a set without a comparator",
+    " of a View's element is ",
+    "Collection#models",
+    "mousedown .title",
+    " events. Fires ",
+    "event selector",
+    "Backbone.sync",
+    "click .button"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.1.1",
+    "0.3.3",
+    "0.9.2",
+    "1.1.2",
+    "1.3.2",
+    "1.6.1"
+   ],
+   "version_keys": [
+    "VERSION"
+   ],
+   "version_max_distance": 21664,
+   "version_nearest": true,
+   "version_nearest_checked": "6/6",
+   "version_phrases": [
+    "backbone.js"
+   ]
+  },
+  "bootstrap": {
+   "anchors": [
+    "></div></div>',trigger:",
+    "></div><h3 class=",
+    "modal-open",
+    ".carousel-indicators",
+    "carousel-item-next",
+    "carousel-item-prev",
+    "(boolean|string)",
+    "(string|boolean)",
+    "(number|object)",
+    ".dropdown-menu",
+    "hide.bs.modal",
+    "click.bs.dropdown.data-api",
+    "show.bs.modal",
+    "bs.scrollspy",
+    "\"],[data-toggle=\"collapse\"][data-target=\"#",
+    "keydown.bs.dropdown.data-api",
+    "mousedown.dismiss.bs.modal"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "3.3.6",
+    "4.4.0",
+    "5.0.0",
+    "5.2.3",
+    "5.3.9"
+   ],
+   "version_keys": [
+    "VERSION"
+   ],
+   "version_max_distance": 7375,
+   "version_nearest": true,
+   "version_nearest_checked": "5/5",
+   "version_phrases": [
+    "bootstrap"
+   ]
+  },
+  "chart.js": {
+   "anchors": [
+    ",borderDash:[],borderDashOffset:0,borderJoinStyle:",
+    "[object HTMLCanvasElement]",
+    "beforeDatasetsDraw",
+    "afterDatasetsDraw",
+    ",categoryPercentage:.8,barPercentage:.9,grouped:!0,animations:{numbers:{type:",
+    ",adapters:{},time:{parser:!1,unit:!1,round:!1,isoWeekday:!1,minUnit:",
+    ",borderWidth:3,capBezierPoints:!0,cubicInterpolationMode:",
+    ",{display:!0,offset:!1,reverse:!1,beginAtZero:!1,bounds:",
+    "},titleSpacing:2,titleMarginBottom:6,titleAlign:",
+    ",borderWidth:0,animation:{duration:400,easing:",
+    "afterDatasetsUpdate",
+    ",t.textBaseline=",
+    ",s.textBaseline=",
+    ",pointDot:!0,pointDotRadius:3,pointDotStrokeWidth:1,pointHitDetectionRadius:20,datasetStroke:!0,datasetStrokeWidth:2,datasetFill:!0,legendTemplate:'<ul class=",
+    ",tooltipYPadding:6,tooltipXPadding:6,tooltipCaretSize:8,tooltipCornerRadius:6,tooltipXOffset:10,tooltipTemplate:",
+    ", sans-serif\",tooltipFontSize:14,tooltipFontStyle:\"normal\",tooltipFontColor:\"#fff\",tooltipTitleFontFamily:\"",
+    ",lineWidth:1,drawBorder:!0,drawOnChartArea:!0,drawTicks:!0,tickMarkLength:10,zeroLineWidth:1,zeroLineColor:",
+    ",time:{parser:!1,format:!1,unit:!1,round:!1,displayFormat:!1,isoWeekday:!1,displayFormats:{millisecond:",
+    ",defaults:{scaleShowLine:!0,angleShowLineOut:!0,scaleShowLabels:!1,scaleBeginAtZero:!0,angleLineColor:",
+    "(number, period). See http://momentjs.com/guides/#/warnings/add-inverted-param/ for more info.",
+    ",responsive:!1,maintainAspectRatio:!0,showTooltips:!0,customTooltips:!1,tooltipEvents:[",
+    ",segmentStrokeWidth:2,percentageInnerCutout:50,animationSteps:100,animationEasing:",
+    "Name not provided for this chart, so it hasn't been registered",
+    ",animateRotate:!0,animateScale:!1,legendTemplate:'<ul class=",
+    ",segmentStrokeWidth:2,animationSteps:100,animationEasing:",
+    ",lineWidth:1},ticks:{showLabelBackdrop:!0,backdropColor:"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.0.1",
+    "2.2.1",
+    "3.0.1",
+    "3.6.2",
+    "4.3.1",
+    "4.6.2"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 10470,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": [
+    "chart.js"
+   ]
+  },
+  "clipboard": {
+   "anchors": [
+    " value, use either ",
+    "[object HTMLCollection]",
+    "[object NodeList]",
+    " value, use a valid Element');if(",
+    "))throw new Error('Invalid ",
+    " attribute. Please use ",
+    "./clipboard-action",
+    " attribute');if(",
+    "tiny-emitter",
+    "First argument must be a String, HTMLElement, HTMLCollection, or NodeList",
+    "==document.documentElement.getAttribute(",
+    "data-clipboard-",
+    "good-listener",
+    "No matches were found for the provided selector",
+    "]({action:a.delegateTarget.getAttribute(b+",
+    "),target:a.delegateTarget.getAttribute(b+",
+    "),text:a.delegateTarget.getAttribute(b+",
+    "Third argument must be a Function",
+    "]=n,d.Clipboard=n,b.exports=c[",
+    "].bind(document.body,c,",
+    "data-clipboard-target",
+    ",  { hWndNewOwner: ",
+    ", { hWndNewViewer: ",
+    ")).style.fontSize=",
+    ", lpszFormatName: ",
+    ",t.style.position=",
+    ",  { hWndRemove: ",
+    ",  { lpszFormat: ",
+    ", cchMaxCount: ",
+    ", hWndNewNext: ",
+    "ALLOCATE_BUFFER",
+    ",   { format: ",
+    ",   { uFlags: "
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.0.1",
+    "1.1.0",
+    "1.5.14",
+    "1.5.4",
+    "2.0.11",
+    "2.0.2"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "clipboard.js"
+   ]
+  },
+  "d3": {
+   "anchors": [
+    "touchstart.zoom",
+    "dblclick.zoom",
+    "nesw-resize",
+    "nwse-resize",
+    "-webkit-tap-highlight-color",
+    ",grouping:[3],currency:[",
+    "touchstart.brush",
+    "],shortMonths:[",
+    "mousedown.brush",
+    "touchmove.brush",
+    "mousedown.zoom",
+    "touchmove.zoom",
+    "],shortDays:[",
+    "cardinal-closed",
+    "touchstart.drag",
+    "infinite range",
+    "cardinal-open",
+    "triangle-down",
+    "basis-closed",
+    "triangle-up",
+    "basis-open",
+    "step-after",
+    ",lightgoldenrodyellow:",
+    ",mediumspringgreen:"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.29.5",
+    "3.1.4",
+    "3.5.0",
+    "4.7.4",
+    "5.15.0",
+    "7.9.2"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 5239,
+   "version_nearest": true,
+   "version_nearest_checked": "6/6",
+   "version_phrases": [
+    "d3js.org"
+   ]
+  },
+  "datatables.net": {
+   "anchors": [
+    "Cannot reinitialise DataTable",
+    "stateLoadParams",
+    "stateSaveParams",
+    ":not(tbody *)",
+    "DataTables_",
+    "column-rows",
+    "data-dt-idx",
+    "Cannot set prototype values",
+    "aoRowCreatedCallback",
+    "iTotalDisplayRecords",
+    "fnStateLoadCallback",
+    "*[data-dt-column]"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.10.25",
+    "1.10.9",
+    "1.13.6",
+    "2.1.0",
+    "2.3.4",
+    "3.1.6"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 6132,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": [
+    "datatables"
+   ]
+  },
+  "dayjs": {
+   "anchors": [
+    "January.February.March.April.May.June.July.August.September.October.November.December",
+    "Sunday.Monday.Tuesday.Wednesday.Thursday.Friday.Saturday",
+    ",m:String(n.$m),mm:S.padStart(n.$m,2,",
+    ":case s:c=864e5;break;case",
+    "),SSS:S.padStart(n.$ms,3,",
+    ":case n:c=36e5;break;case",
+    ":case e:c=6e4;break;case",
+    "setMilliseconds",
+    ",h.date=c+"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.10.6",
+    "1.11.23",
+    "1.5.19",
+    "1.8.0",
+    "1.8.26"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/3",
+   "version_phrases": []
+  },
+  "dompurify": {
+   "anchors": [
+    "!=typeof e.TRUSTED_TYPES_POLICY.createScriptURL)throw A('TRUSTED_TYPES_POLICY configuration option must provide a ",
+    "!=typeof e.TRUSTED_TYPES_POLICY.createHTML)throw A('TRUSTED_TYPES_POLICY configuration option must provide a ",
+    "TRUSTED_TYPES_POLICY configuration option must provide a \"createScriptURL\" hook.",
+    "TRUSTED_TYPES_POLICY configuration option must provide a \"createHTML\" hook.",
+    "?null:E(BigInt.prototype.toString),Se=typeof Symbol>",
+    "!=typeof e.toString)throw new TypeError(",
+    "+i.ownerDocument.doctype.name+",
+    "+n.ownerDocument.doctype.name+",
+    "+r.ownerDocument.doctype.name+",
+    "></g></svg>');e.querySelector(",
+    "],ut=null,mt=i.createElement(",
+    "data:text/html;charset=utf-8,",
+    "!=typeof e.toString)throw A(",
+    "!=typeof e.toString)throw b(",
+    "!=typeof t.toString)throw x(",
+    ":e.PARSER_MEDIA_TYPE,ut=",
+    ":t.PARSER_MEDIA_TYPE,ye=",
+    "]),Ie=m(/* @__PURE__ */ ",
+    "]),Ne=m(/* @__PURE__ */ ",
+    "beforeSanitizeAttributes",
+    "?!1:typeof e.nodeName!=",
+    "?e.NAMESPACE:J,_n=ft(e,",
+    ",e,s),o=s.attrValue,",
+    ">')).querySelector(",
+    "ALLOW_DATA_ATTR",
+    "SAFE_FOR_JQUERY",
+    ")).replace(ee,",
+    "WHOLE_DOCUMENT",
+    "]),X=null,Sn=[",
+    "),typeof e!=",
+    "KEEP_CONTENT",
+    "SANITIZE_DOM",
+    "front-weight",
+    "RETURN_DOM"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.4.0",
+    "1.0.1",
+    "2.2.0",
+    "2.4.9",
+    "3.2.1",
+    "3.5.0"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": []
+  },
+  "handlebars": {
+   "anchors": [
+    ", buffer = ",
+    "You specified knownHelpersOnly, but used the unknown helper ",
+    " could not be compiled when running in runtime-only mode",
+    ") or downgrade your runtime to an older version (",
+    "Parse Error: multiple actions possible at state: ",
+    "Arg not supported with multiple helpers",
+    "must pass parent depths",
+    "Parse error on line ",
+    " could not be found",
+    "Invalid stack pop",
+    "CLOSE_RAW_BLOCK",
+    "buffer += ",
+    "helpers.helperMissing",
+    "blockHelperMissing",
+    " = blockHelperMissing.call(",
+    "pushStringParam",
+    " to a String and appends it to the current buffer.\n    //\n    // If ",
+    " debugger implements protected volatile",
+    " boolean export interface static"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.0.6",
+    "2.0.0",
+    "4.0.5",
+    "4.2.0",
+    "4.5.0",
+    "4.7.10"
+   ],
+   "version_keys": [],
+   "version_max_distance": 4000,
+   "version_nearest": true,
+   "version_nearest_checked": "5/6",
+   "version_phrases": [
+    "handlebars"
+   ]
+  },
+  "hls.js": {
+   "anchors": [
+    "loadSource:",
+    "Illegal hls.js config: don't mix up liveSyncDurationCount/liveMaxLatencyDurationCount and liveSyncDuration/liveMaxLatencyDuration",
+    "no level with compatible codecs found in manifest",
+    "AAC PES did not start with ADTS header,offset:",
+    "playback not stuck anymore @",
+    "Invalid aes key size=",
+    "switching to level ",
+    "contentScaleFactor",
+    "AVERAGE-BANDWIDTH",
+    "Loading key for ",
+    "set autoLevelCapping:",
+    "autoLevelCapping",
+    "autoLevelEnabled",
+    "swapAudioCodec",
+    "Illegal hls.js config: \"liveMaxLatencyDurationCount\" must be gt \"liveSyncDurationCount\"",
+    "recoverMediaError",
+    "set startLevel:",
+    "./controller/level-controller",
+    "./controller/abr-controller"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.4.0",
+    "0.5.43",
+    "0.8.2",
+    "1.0.6",
+    "1.5.1",
+    "1.7.4"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 52482,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": [
+    "hls.js"
+   ]
+  },
+  "htmx.org": {
+   "anchors": [
+    ",requestClass:",
+    "[hx-history-elt],[data-hx-history-elt]",
+    "Response Status Error Code ",
+    "htmx:historyCacheError",
+    "HX-Trigger-After-Swap",
+    "htmx:oobErrorNoTarget",
+    "htmx-history-cache",
+    "htmx:beforeRequest",
+    "htmx:responseError",
+    "htmx:afterRequest",
+    "hx-encoding",
+    ",behavior:",
+    ",includeIndicatorCSS:!0,defaultTimeout:6e4,extensions:",
+    ",r),t.listeners.push({fromElt:e,eventName:",
+    ",defaultFocusScroll:!1,indicatorClass:",
+    ",transitions:!1,history:!0,mode:",
+    "application/json;charset=UTF-8",
+    "):void 0,request:{headers:{",
+    "htmx:before:history:restore",
+    ")?r.slice(0,r.lastIndexOf(",
+    ",n);i.setRequestHeader(",
+    "[hx-trigger='reveal']",
+    "noSSESourceError.mx",
+    "hx-history-element",
+    "hxScrollHandler",
+    ",a,true);ue(f,",
+    "hx-history-key",
+    ").startsWith(",
+    "}else if(u(e,"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.0.1",
+    "0.4.0",
+    "1.4.1",
+    "1.9.2",
+    "2.0.1",
+    "4.0.2"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": []
+  },
+  "jquery": {
+   "anchors": [
+    "},fadeToggle:{opacity:",
+    "},fadeOut:{opacity:",
+    "),fadeIn:{opacity:",
+    ",insertBefore:",
+    ",insertAfter:",
+    ",replaceAll:",
+    ",prependTo:",
+    ",scrollTop:",
+    ",accepts:{",
+    ",dataType:",
+    "<input type='radio' name='radiotest' checked='checked'/>",
+    "<div class='test e'></div><div class='test'></div>",
+    "change select submit keydown keypress keyup error",
+    ", top: 0, left: 0, margin: 0, border: 0, width: ",
+    "ve removed all the data, remove the element",
+    "text/javascript, application/javascript",
+    ").appendChild( document.createElement(",
+    " + name], elem.documentElement[",
+    ", slice.call(arguments).join(",
+    ", innerDiv.style.position = "
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.11.0",
+    "1.5.1",
+    "2.1.1",
+    "2.2.4",
+    "3.5.1",
+    "4.1.0"
+   ],
+   "version_keys": [],
+   "version_max_distance": 81906,
+   "version_nearest": true,
+   "version_nearest_checked": "5/6",
+   "version_phrases": []
+  },
+  "jquery-migrate": {
+   "anchors": [
+    "jQuery is not compatible with Quirks Mode",
+    " with logging active",
+    ", version ",
+    "Boolean Number String Function Array Date RegExp Object Error Symbol",
+    "reliableMarginRight",
+    "+(s.migrateMute?",
+    ",s.expr.pseudos,",
+    ",Array.isArray,",
+    ",s.uniqueSort,",
+    ",s.holdReady,",
+    "==typeof e},",
+    "JQMIGRATE: ",
+    "jQuery.fn.attr('value', val) no longer sets properties",
+    "jQuery.fn.toggle(handler, handler...) is deprecated",
+    "jQuery.fn.attr('value') no longer gets properties",
+    "jQuery.parseJSON requires a valid JSON string",
+    "jQuery.fn.attr( props, pass ) is deprecated",
+    " pseudo-event is deprecated, use ",
+    "jQuery.attrFn is deprecated",
+    "jQuery.fn.attr('"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.2.1",
+    "1.4.1",
+    "3.3.0",
+    "3.4.0",
+    "3.5.2",
+    "4.0.2"
+   ],
+   "version_keys": [
+    "migrateVersion"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": false,
+   "version_nearest_checked": "1/6",
+   "version_phrases": [
+    "migrate"
+   ]
+  },
+  "jquery-ui": {
+   "anchors": [
+    "backgroundColor borderBottomColor borderLeftColor borderRightColor borderTopColor color columnRuleColor outlineColor textDecorationColor textEmphasisColor",
+    "ui-datepicker ui-widget ui-widget-content ui-helper-clearfix ui-corner-all",
+    "<div class='ui-datepicker-buttonpane ui-widget-content'>",
+    "select.ui-datepicker-month, select.ui-datepicker-year",
+    " available, use up and down arrow keys to navigate.",
+    "jQuery UI Tabs: Mismatching fragment identifier.",
+    ".ui-dialog-content, .ui-dialog-titlebar-close",
+    "Missing instance data for this datepicker",
+    "ui-slider-horizontal ui-slider-vertical",
+    "ui-slider-range-min ui-slider-range-max"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.10.4",
+    "1.10.5",
+    "1.13.0",
+    "1.13.1",
+    "1.14.1",
+    "1.14.2"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": false,
+   "version_nearest_checked": "2/4",
+   "version_phrases": [
+    "jquery ui"
+   ]
+  },
+  "jszip": {
+   "anchors": [
+    " is not a valid compression method !",
+    "Multi-volumes zip are not supported",
+    "Encrypted zip are not supported",
+    "Corrupted zip : compression ",
+    " unknown (inner file : ",
+    "). Corrupted zip ?",
+    "invalid code -- missing end-of-block",
+    "too many length or distance symbols",
+    "pako deflate (from Nodeca project)",
+    "pako inflate (from Nodeca project)",
+    "Bug : can't construct the Blob.",
+    "Corrupted zip : can't find the ZIP64 end of central directory locator",
+    "Corrupted zip : can't find end of central directory",
+    "End of data reached (data length = "
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.1.1",
+    "2.2.1",
+    "3.0.0",
+    "3.10.2",
+    "3.2.0",
+    "3.7.0"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": false,
+   "version_nearest_checked": "2/6",
+   "version_phrases": [
+    "jszip"
+   ]
+  },
+  "knockout": {
+   "anchors": [
+    "Cannot write a value to a ko.computed unless you specify a 'write' option. If you wish to read the current value, don't pass any parameters.",
+    "The argument passed when initializing an observable array must be an array, or null, or undefined.",
+    "ko.applyBindings: first parameter should be your view model; second parameter should be a DOM node",
+    "This template engine does not support anonymous templates nested within its templates",
+    "ve changed the set of OPTION nodes on it. So for that node type, we",
+    "Evaluate the JavaScript statement 'script' and output the result",
+    "When calling ko.toJS, pass the object you want to convert.",
+    "t like us to assign selection to OPTION nodes before they",
+    "jsonExpressionRewriting.insertPropertyAccessorsIntoJson",
+    "template: { foreach: someExpression, afterAdd: myfn }"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "2.1.0",
+    "2.3.0",
+    "3.2.0",
+    "3.4.1",
+    "3.5.0",
+    "3.5.2"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 106404,
+   "version_nearest": true,
+   "version_nearest_checked": "6/6",
+   "version_phrases": [
+    "knockout javascript library"
+   ]
+  },
+  "leaflet": {
+   "anchors": [
+    "<input type=\"radio\" class=\"leaflet-control-layers-selector\" name=\"",
+    "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=",
+    "iconUrl not set in Icon options (see the docs).",
+    ") ? oldIcon : document.createElement(",
+    "Map container is already initialized.",
+    "DXImageTransform.Microsoft.Alpha",
+    "t animate if the zoom origin isn",
+    "No value provided for variable ",
+    "leaflet-control-layers-expanded",
+    "leaflet-control-layers-selector",
+    "The core of the library, including OOP, events, DOM facilities, basic units, projections (EPSG:3857 and EPSG:4326) and the base Map class.",
+    "Used to display the map popup (used mostly for binding HTML data to markers and paths on click).",
+    "Enables smooth touch zooming on iOS and IE10 and double tap on iOS/IE10/Android.",
+    "Extends LayerGroup with mouse events and bindPopup method shared between layers.",
+    "Smooth zooming animation. Works only on browsers that support CSS3 Transitions.",
+    "Vector rendering core (SVG-powered), enables overlaying the map with SVG paths.",
+    "Canvas fallback for vector rendering core (makes it work on Android 2+).",
+    "Used to display an image over a particular rectangular area of the map.",
+    "Adds Map#locate method and related events to make geolocation easier.",
+    "GeoJSON layer, parses the data and adds corresponding layers above."
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.5.1",
+    "0.7.1",
+    "1.0.0",
+    "1.3.1",
+    "1.5.1",
+    "1.9.4"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 9882,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": [
+    "leaflet"
+   ]
+  },
+  "lodash": {
+   "anchors": [
+    "in r?!!r.leading:e,u=",
+    "[object WeakSet]",
+    "//# sourceURL=",
+    ",__e=_.escape",
+    "bind bindKey curry curryRight partial partialRight",
+    "pop push shift sort splice unshift",
+    ":f+=s;break;case",
+    " is provided,\n * otherwise an unwrapped value is returned.\n *\n * @name _\n * @constructor\n * @category Chain\n * @param {*} value The value to wrap in a ",
+    " method is\n * directly or indirectly included in the build.\n *\n * In addition to lodash methods, wrappers also have the following ",
+    "constructor hasOwnProperty isPrototypeOf propertyIsEnumerable toLocaleString toString valueOf",
+    ". The execution of chained methods is lazy,\n * that is, execution is deferred until ",
+    "\n *\n * The wrapper methods that are **not** chainable by default are:\n * ",
+    "\n *\n * The wrapper methods that support shortcut fusion are:\n * ",
+    "Invalid `variable` option passed into `_.template`",
+    "Invalid `imports` option passed into `_.template`",
+    " instance.\n * @returns {Object} Returns the new ",
+    ":U,object:U,number:G,string:G,undefined:G},Zt={",
+    "\n *\n * The chainable wrapper methods are:\n * ",
+    "pop push reverse shift sort splice unshift",
+    "pop,push,reverse,shift,sort,splice,unshift",
+    "?t.string:t.hash,Zu?(n=t[n],n=",
+    "!=typeof n[1])throw new iu(",
+    "!=typeof t[1])throw new Qu(",
+    "\n *\n * The wrapper method ",
+    "lodash -o ./dist/lodash.js",
+    "../internal/LodashWrapper",
+    "+dl.call(bl).replace(Wt,",
+    "+ei.call(ui).replace(it,",
+    "../internal/wrapperClone",
+    "y[y.length]=e(g[o],o,g)",
+    "+Er,Ur,Cr,gr,Tr].join(",
+    "in n?wu(n.length):r,e=",
+    "in t?kc(t.length):r,e=",
+    "in t?t.separator:u;r=",
+    "y[y.length]=g[o][x]",
+    "),l=l.replace(ft,",
+    "),g:x.g.replace(",
+    "):l).replace(ot,",
+    "y[y.length]=g[o]",
+    ").replace(/&/g,"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.1.0",
+    "0.10.0",
+    "3.3.1",
+    "4.16.4",
+    "4.18.1",
+    "4.6.1"
+   ],
+   "version_keys": [
+    "VERSION"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": true,
+   "version_nearest_checked": "5/6",
+   "version_phrases": [
+    "lo-dash"
+   ]
+  },
+  "luxon": {
+   "anchors": [
+    "Can't mix weekYear/weekNumber units with year/month/day or ordinals",
+    "Can't mix ordinal dates with month/day",
+    " is out of range for property format",
+    "Zone is an abstract class",
+    "mismatched weekday",
+    "Invalid Duration",
+    "Invalid unit ",
+    "invalid input",
+    "need to specify a reason the Duration is invalid",
+    "The end of an interval must be after its start, but you had start=",
+    "missing Intl.DateTimeFormat.formatToParts support",
+    "EEE, dd LLL yyyy HH:mm:ss 'GMT'"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.2.6",
+    "1.16.1",
+    "1.4.3",
+    "2.1.1",
+    "3.7.2"
+   ],
+   "version_keys": [
+    "VERSION"
+   ],
+   "version_max_distance": 13374,
+   "version_nearest": false,
+   "version_nearest_checked": "2/5",
+   "version_phrases": []
+  },
+  "marked": {
+   "anchors": [
+    "<p>An error occurred:</p><pre>",
+    "extension name required",
+    "\" type was not found.",
+    "+Object.prototype.toString.call(e)+",
+    "/g,\"$1\u2018\").replace(/",
+    ").replace(/--/g,",
+    ":/^ *:-+: *$/.test(t.align[s])?t.align[s]=",
+    ":/^ *:-+ *$/.test(t.align[s])?t.align[s]=",
+    ",raw:e[0],text:u,href:t,tokens:[{type:",
+    ",raw:u[0],text:n,href:r,tokens:[{type:",
+    ",raw:t[0],codeBlockStyle:",
+    "blockquote_start",
+    "processAllTokens",
+    "list_item_start",
+    "blockquote_end",
+    "list_item_end",
+    ",l).replace(",
+    "list_start",
+    "\nPlease report this to https://github.com/markedjs/marked.",
+    ",raw:t[0],text:n,href:r,autolink:!0,tokens:[{type:",
+    ":/^ *:-+: *$/.test(a.align[p])?a.align[p]=",
+    ",raw:t[0],text:e,href:n,tokens:[{type:",
+    "+Object.prototype.toString.call(n)+",
+    "+Object.prototype.toString.call(t)+",
+    ",ordered:o,start:o?+s.slice(0,-1):",
+    ",ordered:s,start:s?+n.slice(0,-1):",
+    " ? globalThis : typeof self < ",
+    ",raw:l,text:l,tokens:[{type:",
+    "<a href=\"$2\">$1</a>",
+    "<strong>$1</strong>",
+    " + token.depth + ",
+    " + escape(s) + ",
+    "' + title + '"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.0.1",
+    "0.3.18",
+    "15.0.5",
+    "18.3.0",
+    "3.0.6",
+    "5.1.0"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "marked"
+   ]
+  },
+  "moment": {
+   "anchors": [
+    "Sunday_Monday_Tuesday_Wednesday_Thursday_Friday_Saturday",
+    "moment.langData is deprecated. Use moment.localeData instead.",
+    "moment.lang is deprecated. Use moment.locale instead.",
+    "Coordinated Universal Time",
+    "Deprecation warning: ",
+    "HH:mm:ss.SSSS",
+    "Unknown unit ",
+    "t parse if it",
+    "See http://momentjs.com/guides/#/warnings/add-inverted-param/ for more info.",
+    "See http://momentjs.com/guides/#/warnings/define-locale/ for more info.",
+    " : units)).subtract(1, ",
+    " + (mom._isUTC ? ",
+    "\n        // We store some additional data on the array for validation\n        // datePartArray[7] is true if the Date was created with ",
+    "months|monthsShort|weekdays|weekdaysShort|weekdaysMin|longDateFormat|calendar|relativeTime|ordinal|meridiem",
+    "months|monthsShort|weekdays|weekdaysShort|relativeTime|ordinal",
+    "Month|Date|Hours|Minutes|Seconds|Milliseconds",
+    "Month|Date|Hours|Minutes|Seconds",
+    " on the server\n        // add ",
+    " and false if created with ",
+    "),relativeTime:{future:",
+    ":c[1]=~~b-1;break;case",
+    ":c[0]=~~b;break;case",
+    ":c[2]=~~b;break;case",
+    ":c[3]=~~b;break;case",
+    ":c[4]=~~b;break;case",
+    "dddd, MMMM D YYYY LT",
+    "[last] dddd [at] LT",
+    "),weekdaysShort:",
+    "])[0].replace(n,",
+    "), 1).subtract(",
+    "MMMM D YYYY LT"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.0.0",
+    "1.7.2",
+    "2.15.2",
+    "2.23.0",
+    "2.31.0",
+    "2.9.0"
+   ],
+   "version_keys": [
+    "version",
+    "VERSION"
+   ],
+   "version_max_distance": 13527,
+   "version_nearest": true,
+   "version_nearest_checked": "5/6",
+   "version_phrases": []
+  },
+  "moment-timezone": {
+   "anchors": [
+    ". See http://momentjs.com/timezone/docs/#/data-loading/.",
+    "') has been deprecated in favor of !moment.tz.zone('",
+    "Moment Timezone has no data for ",
+    "moment.tz.zoneExists('",
+    " was already loaded ",
+    ". See momentjs.com",
+    "Moment Timezone ",
+    "without any data",
+    "with data from ",
+    " from the Intl api, but did not have that data loaded.",
+    " ? until.split(",
+    "moment-timezone"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.0.1",
+    "0.4.0",
+    "0.5.12",
+    "0.5.25",
+    "0.5.40",
+    "0.6.6"
+   ],
+   "version_keys": [
+    "VERSION"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": true,
+   "version_nearest_checked": "6/6",
+   "version_phrases": []
+  },
+  "mustache": {
+   "anchors": [
+    "mustache.js",
+    ";break;case 0:match=",
+    "+openSection[1]+",
+    "+escapeRegExp(",
+    "argument for mustache#render(template, view, partials)",
+    "'+typeStr(template)+'",
+    ";mustache.tags=[",
+    "Cannot use higher-order sections without the original template",
+    "This implementation of mustache doesn't understand the '",
+    " string into a tree of tokens. If the ",
+    ".\n   *\n   * The optional ",
+    " using\n   * the given ",
+    ".\n   *\n   * Note: The ",
+    " with\n   * the given ",
+    ").replace(trimRight, ",
+    "Unclosed section \"",
+    "Unopened section \"",
+    " + specials.join(",
+    "IMPLICIT-ITERATOR",
+    "unknown_partial '",
+    " + escapeRegExp(",
+    "render_pragmas",
+    "render_section",
+    "}tokens.push([",
+    " in current ",
+    "render_tags"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.4.0",
+    "0.8.0",
+    "2.0.0",
+    "2.3.0",
+    "3.0.3",
+    "4.2.0"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": true,
+   "version_nearest_checked": "6/6",
+   "version_phrases": []
+  },
+  "papaparse": {
+   "anchors": [
+    "Unable to auto-detect delimiting character; defaulted to '",
+    "Too many fields: expected ",
+    "Quoted field unterminated",
+    "Too few fields: expected ",
+    "UndetectableDelimiter",
+    " fields but parsed ",
+    "Not implemented.",
+    "Trailing quote on quoted field is malformed",
+    "__parsed_extra",
+    ",w.BAD_DELIMITERS=[",
+    "webkit-no-cache",
+    "),n=e.split(",
+    ",header:false,dynamicTyping:false,preview:0,step:undefined,encoding:",
+    ",e.file,e.inputElem,r.reason);if(",
+    ") not parsable by parseInt(val).",
+    ";e.Papa.BAD_DELIMITERS=[",
+    "Input must be a string"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "4.0.0",
+    "4.1.1",
+    "4.3.6",
+    "5.0.1",
+    "5.5.0",
+    "5.7.1"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": []
+  },
+  "pdfjs-dist": {
+   "anchors": [
+    "Should not call beginInlineImage",
+    "Should not call beginImageData",
+    "Invalid font matrix for font ",
+    "globalCompositeOperation",
+    "PasswordException",
+    "StartRenderPage",
+    "GetTextContent",
+    "isLittleEndian",
+    "Page Request",
+    "TilingType: "
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.0.813",
+    "1.1.316",
+    "1.4.113",
+    "1.6.456",
+    "1.9.480",
+    "6.5.438"
+   ],
+   "version_keys": [
+    "version",
+    "pdfjsVersion",
+    "apiVersion"
+   ],
+   "version_max_distance": 135195,
+   "version_nearest": true,
+   "version_nearest_checked": "6/6",
+   "version_phrases": []
+  },
+  "plyr": {
+   "anchors": [
+    ",controls:{container:null,wrapper:",
+    "[data-plyr=\"fast-forward\"]",
+    "[data-plyr=\"fullscreen\"]",
+    "plyr--fullscreen-enabled",
+    "[data-plyr=\"captions\"]",
+    "plyr--captions-enabled",
+    ".plyr__time--duration",
+    "[data-plyr=\"restart\"]",
+    "plyr--captions-active",
+    ".plyr__time--current"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.5.9",
+    "1.7.0",
+    "2.0.16",
+    "3.3.11",
+    "3.5.9",
+    "3.8.5"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "cdn.plyr.io/"
+   ]
+  },
+  "preact": {
+   "anchors": [
+    ").replace(/sName$/,",
+    "componentWillReceiveProps",
+    "shouldComponentUpdate",
+    "componentDidUnmount",
+    "componentWillUpdate",
+    "componentDidUpdate",
+    "componentWillMount",
+    "componentDidMount",
+    "__preactattr_",
+    "!=typeof Symbol?Symbol.for(",
+    "componentWillUnmount",
+    "];t.hasOwnProperty(",
+    "==typeof _?null:",
+    "==typeof i?null:",
+    ",_,y.value,!1),",
+    ":r[l]}}else if(",
+    "getInitialState",
+    "==typeof o?o+=",
+    "],t);else if(",
+    "!=typeof o?("
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.2.0",
+    "10.22.0",
+    "10.6.5",
+    "11.2.0",
+    "4.6.1",
+    "8.5.1"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": []
+  },
+  "prismjs": {
+   "anchors": [
+    "\u2716 Error: File does not exist or is empty",
+    "] = env.content.replace(/&amp;/, ",
+    "' + env.classes.join(' ') + '",
+    " + env.content + ",
+    "before-highlight",
+    "after-highlight",
+    " + env.tag + ",
+    "before-insert",
+    "data-manual",
+    "attr-value"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.0.1",
+    "1.10.0",
+    "1.17.0",
+    "1.24.0",
+    "1.30.0",
+    "1.6.0"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": []
+  },
+  "quill": {
+   "anchors": [
+    "Invalid Quill container",
+    "Attempted to add invalid keyboard binding",
+    " module. Are you sure you registered it?",
+    "Container required for toolbar",
+    "==typeof t.retain?t.retain:",
+    ",t[t.INLINE_ATTRIBUTE=5]=",
+    "<a class=\"ql-action\"></a>",
+    "<a class=\"ql-remove\"></a>",
+    ",t[t.BLOCK_ATTRIBUTE=9]=",
+    "></span>','<div class=",
+    ");i.classList.toggle(",
+    "data-value",
+    "selection-change",
+    "text-change",
+    "[data-toggle=\"tab\"], [data-toggle=\"pill\"]",
+    " theme. Are you sure you registered it?",
+    "),f?(b[0].offsetWidth,b.addClass(",
+    " + dom.DEFAULT_BLOCK_TAG + ",
+    " + dom.DEFAULT_BREAK_TAG + ",
+    "></ul>',item:'<li><a href=",
+    "[data-provide=\"typeahead\"]",
+    "focus.typeahead.data-api",
+    "click.carousel.data-api",
+    "click.collapse.data-api",
+    "click.dropdown.data-api",
+    "[data-dismiss=\"alert\"]",
+    "rich-text/lib/delta",
+    "../package.json",
+    "./core/editor"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.1.0",
+    "0.19.5",
+    "1.0.3",
+    "1.1.8",
+    "1.3.1",
+    "2.0.3"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 11130,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": [
+    "quill editor"
+   ]
+  },
+  "react": {
+   "anchors": [
+    "). If you meant to render a collection of children, use an array instead.",
+    "React.Children.only expected to receive a single React element child.",
+    "The argument must be a React element, but you passed ",
+    "Objects are not valid as a React child (found: ",
+    "ReactCSSTransitionGroup",
+    " \"+(\"supplied to ",
+    " : nameSoFar + ",
+    "` supplied to ",
+    "` of type ",
+    "t supplied to ReactCSSTransitionGroup: this can cause unreliable animations and won",
+    "` prop supplied to <select> must be a scalar value if `multiple` is false.",
+    "Child objects should have non-numeric keys so ordering is preserved.",
+    "` prop supplied to <select> must be an array if `multiple` is true.",
+    " See http://fb.me/react-warning-keys for more information.",
+    ",!0)?(v.ReactEventListener.trapCapturedEvent(c.topFocus,",
+    ",!0)?v.ReactEventListener.trapCapturedEvent(c.topScroll,",
+    "act(...) is not supported in production builds of React.",
+    "html, user        -> err, html, bytesWritten",
+    "eror parsing taskdef, expected str, got:",
+    "filename          -> err, filedata",
+    "filedata          -> returns html",
+    "outDirname  -> err, dircreated",
+    "uid               -> err, user",
+    "err, html, user, bytesWritten",
+    "Object or method not found: ",
+    "),transitionEnterTimeout:a(",
+    "),transitionLeaveTimeout:a(",
+    "` is marked as required in ",
+    "error parsing in/out def: ",
+    "):60103,Ea=g?Symbol.for(",
+    "` is marked as required ",
+    "):60106,u=g?Symbol.for(",
+    "):60107,Z=g?Symbol.for(",
+    "==typeof m?void 0:a(",
+    "+a.key).replace(na,",
+    "in callback: %s cb:",
+    ":k=!0;break;case ",
+    "+c).replace(na,"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.0.1",
+    "0.11.2",
+    "15.4.1",
+    "16.7.0",
+    "19.0.3",
+    "19.3.1"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 12840,
+   "version_nearest": true,
+   "version_nearest_checked": "5/6",
+   "version_phrases": []
+  },
+  "react-dom": {
+   "anchors": [
+    "animationiteration",
+    "suppressContentEditableWarning",
+    "externalResourcesRequired",
+    "suppressHydrationWarning",
+    "onDoubleClickCapture",
+    "onCompositionUpdate",
+    "lostpointercapture",
+    "onMouseDownCapture",
+    "onMouseMoveCapture",
+    "gotpointercapture",
+    "onMouseUpCapture",
+    "]},compositionEnd:{phasedRegistrationNames:{bubbled:",
+    "animationIteration",
+    "onCompositionStart",
+    "animationStart",
+    "canPlayThrough",
+    "data-reactroot",
+    "durationChange",
+    "loadedMetadata"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "15.4.0",
+    "16.10.2",
+    "16.4.0",
+    "19.1.0",
+    "19.3.1"
+   ],
+   "version_keys": [
+    "version",
+    "reconcilerVersion"
+   ],
+   "version_max_distance": 15264,
+   "version_nearest": true,
+   "version_nearest_checked": "5/5",
+   "version_phrases": []
+  },
+  "select2": {
+   "anchors": [
+    "change.select2",
+    " character",
+    "<span class=\"select2-dropdown\"><span class=\"select2-results\"></span></span>",
+    "\" could not be automatically loaded. A fallback will be used instead.",
+    "') method was called on an element that is not using Select2.",
+    "select2-results__options select2-results__options--nested",
+    ". You should consider setting the value instead using ",
+    "<ul class=\"select2-selection__rendered\"></ul>",
+    "select2/dropdown/minimumResultsForSearch",
+    "select2-results__option--highlighted",
+    ".select2-results",
+    "You can only select ",
+    "Sorting of elements is not supported when attached to <select>. Attach to <input type='hidden'/> instead.",
+    "   <span class='select2-chosen'>&nbsp;</span><abbr class='select2-search-choice-close'></abbr>",
+    "tags specified as both an attribute 'data-select2-tags' and in options of Select2 ",
+    "<div class='select2-drop select2-drop-multi select2-display-none'>",
+    "<input class='select2-focusser select2-offscreen' type='text'/>",
+    ".select2-result-selectable:not(.select2-disabled)"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "3.4.3",
+    "4.0.0",
+    "4.0.13",
+    "4.0.6",
+    "4.0.9",
+    "4.2.0"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "select2"
+   ]
+  },
+  "showdown": {
+   "anchors": [
+    "Extension 'name' must be a string",
+    " is not registered!",
+    " not registered!",
+    "Extension named ",
+    " is an old extension that uses a deprecated loading method.Please inform the developer that the extension should be updated!",
+    "\" could not be loaded. It was either not found or is not a valid extension.",
+    " must have a property called ",
+    "Error in unnamed extension",
+    "list-style-type: none;",
+    "blockQuotes.after",
+    "!=typeof b)throw Error(",
+    "unescapeSpecialChars",
+    "),a=a.replace(/</g,",
+    "),a=a.replace(/>/g,",
+    "+a.charCodeAt(0)+",
+    "+typeof b+",
+    "p|div|h[1-6]|blockquote|pre|table|dl|ol|ul|script|noscript|form|fieldset|iframe|math|ins|del",
+    "p|div|h[1-6]|blockquote|pre|table|dl|ol|ul|script|noscript|form|fieldset|iframe|math",
+    "<strong>$2</strong>",
+    "+ch.charCodeAt(0)+",
+    "+char2hex(ch)+"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.0.1",
+    "1.0.0",
+    "1.4.2",
+    "1.6.4",
+    "1.8.4",
+    "2.1.0"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "showdown"
+   ]
+  },
+  "socket.io-client": {
+   "anchors": [
+    "text/plain;charset=UTF-8",
+    "reconnect_failed",
+    "No transports available",
+    "io server disconnect",
+    "reconnect_attempt",
+    "reconnect_error",
+    "websocket error",
+    "connect_error",
+    "__initialize",
+    "parser error",
+    "io client disconnect",
+    "invalid payload",
+    "[WebSocket] set WEB_SOCKET_SWF_LOCATION to location of WebSocketMain.swf",
+    "INVALID_STATE_ERR: Web Socket connection has not been established",
+    ",null,null,{hasPriority:!0,swliveconnect:!0,allowScriptAccess:",
+    "!=typeof io?io:module.exports,typeof JSON!=",
+    ")try{c.setRequestHeader?c.setRequestHeader(",
+    "!=typeof io?io.Transport:module.exports,",
+    "!=typeof io?io:module.exports,"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.7.0",
+    "0.9.6",
+    "1.3.6",
+    "2.1.0",
+    "4.3.0",
+    "4.8.4"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 6576,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "socket.io"
+   ]
+  },
+  "sortablejs": {
+   "anchors": [
+    ",chosenClass:",
+    "will-change",
+    ",e.textContent)},dropBubble:!1,dragoverBubble:!1,dataIdAttr:",
+    ",!0,!0):s=new CustomEvent(",
+    "+(a.top-d.top)+",
+    "+t.className+",
+    ").length<=1?",
+    "user-select",
+    "transform ",
+    ",b.textContent)},dropBubble:!1,dragoverBubble:!1,dataIdAttr:",
+    "Sortable: `el` must be an HTMLElement, not ",
+    "Sortable: Cannot mount plugin ",
+    "),b.offsetWidth,i(b,",
+    ",ghostClass:",
+    ",this),Array.prototype.forEach.call(a.querySelectorAll(",
+    ",delay:0,forceFallback:!1,fallbackClass:",
+    "Sortable: `el` must be HTMLElement, not ",
+    ",r._delayedDragTouchMoveHandler),wt(s,",
+    ",null,Object.defineProperty({},",
+    ",r,u,A,B),N(null,r.parentNode,",
+    ",e._disableDelayedDrag),f(i,",
+    ",g._disableDelayedDrag),f(n,",
+    ",2*g.height-f.height),e(z,",
+    ",e._onDrop),h.delay?(f(i,",
+    ",2*b.width-a.width),i(y,",
+    ",2*g.width-e.width),i(s,",
+    ",2*g.width-f.width),h(o,",
+    ",2*g.height-e.height),",
+    "),b.offsetWidth,h(b,",
+    ",g.height),h(o,",
+    ",g.width),h(o,",
+    "),ghostClass:"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.7.0",
+    "1.14.0",
+    "1.15.7",
+    "1.2.0",
+    "1.6.0",
+    "1.8.4"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 4098,
+   "version_nearest": true,
+   "version_nearest_checked": "6/6",
+   "version_phrases": [
+    "sortable"
+   ]
+  },
+  "sweetalert2": {
+   "anchors": [
+    ",confirmButtonAriaLabel:",
+    ",cancelButtonAriaLabel:",
+    "></div> <div class=",
+    ",inputValue:",
+    ",titleText:",
+    " parameter is not valid, defaulting to ",
+    "keydownListenerCapture",
+    "Invalid email address",
+    "Unknown parameter \"",
+    "validation-message",
+    "allowOutsideClick",
+    "grow-fullscreen",
+    "bottom-right",
+    "Invalid URL",
+    "SweetAlert2 requires document to initialize",
+    ".swal2-success-line-long",
+    ",i.style.backgroundColor=i.style.borderLeftColor=i.style.borderRightColor=",
+    ",confirmButtonClass:null,cancelButtonText:",
+    ",confirmButtonColor:",
+    ",cancelButtonColor:",
+    ",type:null,animation:!0,allowOutsideClick:!0,allowEscapeKey:!0,showConfirmButton:!0,showCancelButton:!1,closeOnConfirm:!0,closeOnCancel:!0,confirmButtonText:",
+    ">Cancel</button></div>',n=t.createElement(",
+    "sweetAlert expects at least 1 attribute!",
+    "></span></span></div><div class=",
+    ",o.style.marginLeft=-n.width/2+"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.4.3",
+    "11.26.26",
+    "11.4.19",
+    "6.10.0",
+    "7.28.11",
+    "9.10.8"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 7962,
+   "version_nearest": false,
+   "version_nearest_checked": "4/6",
+   "version_phrases": [
+    "sweetalert2"
+   ]
+  },
+  "swiper": {
+   "anchors": [
+    ",clickable:!1,hideOnClick:!1,renderBullet:null,renderProgressbar:null,renderFraction:null,renderCustom:null,progressbarOpposite:!1,type:",
+    ",hide:!1,draggable:!1,snapOnRelease:!0,lockClass:",
+    ".swiper-slide-shadow-bottom",
+    ",progressbarOppositeClass:",
+    ".swiper-slide-shadow-right",
+    ".swiper-slide-shadow-left",
+    ".swiper-slide-shadow-top",
+    "data-swiper-slide-index",
+    ",progressbarFillClass:",
+    "beforeSlideChangeStart",
+    "matrix(1, 0, 0, 1,",
+    ",slideVisibleClass:",
+    ",slideActiveClass:",
+    ",wrapperClass:",
+    ",slideClass:",
+    ",slideDuplicateClass:",
+    ",paginationClickable:!1,paginationAsRange:!0,resistance:!0,scrollContainer:!1,preventLinks:!0,preventLinksPropagation:!1,noSwiping:!1,noSwipingClass:",
+    ",loadAllSlides:!1},swipeToPrev:!0,swipeToNext:!0,slideElement:",
+    "+b.slideVisibleClass);C.slides[C.activeIndex].className+=",
+    "+b.paginationVisibleClass):e[C.activeIndex].className+="
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "11.0.3",
+    "14.5.0",
+    "2.7.0",
+    "5.0.1",
+    "6.5.0",
+    "8.1.4"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "swiper"
+   ]
+  },
+  "three": {
+   "anchors": [
+    " texture units while this GPU supports only ",
+    "WEBKIT_WEBGL_compressed_texture_s3tc",
+    "MOZ_WEBGL_compressed_texture_s3tc",
+    "EXT_texture_filter_anisotropic",
+    "WEBGL_compressed_texture_s3tc",
+    "' parameter is undefined.",
+    "index is out of range: ",
+    "MeshLambertMaterial",
+    "OrthographicCamera",
+    "MeshBasicMaterial",
+    "MeshPhongMaterial",
+    "PerspectiveCamera",
+    "BufferGeometry",
+    "WEBGL_compressed_texture_pvrtc",
+    "EXT_color_buffer_half_float",
+    "OES_texture_float_linear",
+    "WEBGL_lose_context",
+    "webglcontextlost",
+    "WEBGL_compressed_texture_astc"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.115.0",
+    "0.145.0",
+    "0.187.0",
+    "0.54.0",
+    "0.66.49",
+    "0.73.0"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": []
+  },
+  "tinymce": {
+   "anchors": [
+    "disabled form formaction formenctype formmethod formnovalidate formtarget name type value",
+    "accept-charset action autocomplete enctype method name novalidate target",
+    "codebase archive code object alt name width height align hspace vspace",
+    "abbr axis scope align char charoff valign nowrap bgcolor width height",
+    "cols dirname disabled form maxlength name readonly required rows wrap",
+    "summary width frame rules cellspacing cellpadding align bgcolor",
+    "longdesc frameborder marginwidth marginheight scrolling align",
+    "axis align char charoff valign nowrap bgcolor width height",
+    "data type typemustmatch name usemap form width height",
+    "alt coords shape href target rel media hreflang type"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "4.0.25",
+    "4.5.6",
+    "5.0.0",
+    "5.9.2",
+    "7.1.2",
+    "8.11.0"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "tinymce"
+   ]
+  },
+  "tippy.js": {
+   "anchors": [
+    "auto-start",
+    ".tippy-tooltip",
+    "tippy-content",
+    "tippy-tooltip",
+    "tippy-popper",
+    "data-tippy-",
+    "[object MutationObserverConstructor]",
+    " modifier is required by ",
+    "),r.classList.remove(",
+    "tippy-tooltip-content",
+    "):t.removeAttribute(",
+    "tippy-html-template",
+    "tippy-notransition",
+    "),g.setAttribute(",
+    ");g.setAttribute(",
+    ");v.setAttribute(",
+    ".tippy-roundarrow",
+    "[data-tooltipped]",
+    "].indexOf(a),s=n?",
+    "';console.warn('",
+    ",arrowTransform:",
+    ".tippy-backdrop",
+    "tippy-svg-arrow",
+    "onBeforeUpdate",
+    "tippy-backdrop",
+    "tippy-arrow",
+    "tippy-touch",
+    "data-delay",
+    "data-state",
+    "WARNING: `keepTogether` modifier is required by arrow modifier in order to work, be sure to include it before `arrow`!",
+    "WARNING: preventOverflow modifier is required by hide modifier in order to work, be sure to include it before hide!",
+    ",plugins:[],popperOptions:{},render:null,showOnCreate:!1,touch:!0,trigger:",
+    ",delay:0,distance:10,duration:[300,250],flip:!0,flipBehavior:",
+    ",i.style.transitionDuration=t,x([i],"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.15.0",
+    "0.3.4",
+    "2.0.7",
+    "3.1.1",
+    "5.1.0",
+    "6.3.7"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 6213,
+   "version_nearest": false,
+   "version_nearest_checked": "2/6",
+   "version_phrases": []
+  },
+  "ua-parser-js": {
+   "anchors": [
+    ",ARCHITECTURE=",
+    "Xperia Tablet",
+    "],[VERSION,/_/g,",
+    "Fire Phone $1",
+    ",UNDEF_TYPE=",
+    ",FUNC_TYPE=",
+    ",OBJ_TYPE=",
+    ",STR_TYPE=",
+    "],[TYPE,MOBILE]],[/(u304aa)/i],[MODEL,[VENDOR,",
+    "],[TYPE,SMARTTV]],[/crkey/i],[[MODEL,CHROME+",
+    "},windowsVersionMap={ME:",
+    "Chromium OS",
+    ",CH_ALL_VALUES=[BRANDS,FULLVERLIST,MOBILE,MODEL,PLATFORM,PLATFORMVER,ARCHITECTURE,FORMFACTORS,BITNESS],AMAZON=",
+    "],[VENDOR,GOOGLE],[TYPE,SMARTTV]],[/fuchsia.*crkey/i],[[MODEL,CHROMECAST+",
+    "],[TYPE,MOBILE]],[/; (n159v)/i],[MODEL,[VENDOR,",
+    "+PLATFORM,CH_PLATFORM_VER=CH_PLATFORM+",
+    ":undefined},browserHintsMap={Chrome:",
+    ",UA_MAX_LENGTH=500,USER_AGENT=",
+    "},vendor:{HTC:",
+    "Xperia Phone"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.3.0",
+    "0.7.13",
+    "0.7.30",
+    "1.0.35",
+    "2.0.10"
+   ],
+   "version_keys": [
+    "LIBVERSION"
+   ],
+   "version_max_distance": 4000,
+   "version_nearest": false,
+   "version_nearest_checked": "2/5",
+   "version_phrases": [
+    "uaparser.js"
+   ]
+  },
+  "underscore": {
+   "anchors": [
+    " is\n        // equivalent to ",
+    " implementation, aka ",
+    " duration;\n  // but if you'd like to disable the execution on the leading edge, pass\n  // ",
+    " argument allows it to work with ",
+    "s Functional, and John Resig",
+    "t supply us with indexOf (I",
+    "templateSettings",
+    " + argument + ",
+    "for key in ...",
+    "[key, value]",
+    ", and arguments,\n  // optionally). Binding with arguments is also known as ",
+    " if available.\n  // If the array is large and already in sort order, pass ",
+    ", and arguments,\n  // optionally). Delegates to **ECMAScript 5**'s native ",
+    ", arrays, and raw objects.\n  // Delegates to **ECMAScript 5**'s native ",
+    ", but they aren't identical.\n    // See the [Harmony ",
+    ". The **guard** check\n  // allows it to work with ",
+    ".\n  // Delegates to **ECMAScript 5**'s native ",
+    ".\n  // Handles objects with the built-in ",
+    ". Delegates to **ECMAScript 5**'s native ",
+    " in some virtual machines. We use ",
+    " if available.\n  // We check for ",
+    "\n  // on the server, or ",
+    " + keys(map).join(",
+    ") in the browser, ",
+    "Secrets of the JavaScript Ninja",
+    "+escapeRegExp(c.end)+",
+    "+c.end.substr(0, 1)+",
+    " ? StopIteration : "
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.0.3",
+    "1.1.7",
+    "1.10.2",
+    "1.13.8",
+    "1.3.3",
+    "1.8.0"
+   ],
+   "version_keys": [
+    "VERSION"
+   ],
+   "version_max_distance": 4324,
+   "version_nearest": true,
+   "version_nearest_checked": "6/6",
+   "version_phrases": []
+  },
+  "video.js": {
+   "anchors": [
+    "remainingTimeDisplay",
+    "currentTimeDisplay",
+    "fullscreenToggle",
+    "textTrackDisplay",
+    "vjs-lock-showing",
+    "durationDisplay",
+    "playProgressBar",
+    "progressControl",
+    "chaptersButton",
+    "loadingSpinner"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "4.1.0",
+    "5.5.2",
+    "6.2.3",
+    "7.8.0",
+    "8.0.1"
+   ],
+   "version_keys": [
+    "VERSION"
+   ],
+   "version_max_distance": 37513,
+   "version_nearest": false,
+   "version_nearest_checked": "3/5",
+   "version_phrases": [
+    "video.js"
+   ]
+  },
+  "vue": {
+   "anchors": [
+    "_falseValue",
+    "area,base,br,col,embed,hr,img,input,link,meta,param,source,track,wbr",
+    "stop,prevent,self,ctrl,shift,alt,meta,exact,middle",
+    "Hydration completed but contains mismatches.",
+    "),{ast:e,code:n.code,preamble:",
+    "onkeyup,onkeydown,onkeypress",
+    "resolveDynamicComponent",
+    ",prefixIdentifiers:n=",
+    "_item.memo = _memo",
+    "createCommentVNode",
+    "false-value",
+    "true-value",
+    "+(t.getAttribute(",
+    "WebkitAnimation",
+    "],on=Object.defineProperties({debug:!1,silent:!1,async:!0,warnExpressionErrors:!0,convertAllProperties:!1,_delimitersChanged:!0,_assetTypes:[",
+    "$event.target.multiple ? $$selectedVal : $$selectedVal[0]",
+    "colgroup,dd,dt,li,options,p,td,tfoot,th,thead,tr,source",
+    "+(t.staticRenderFns.length-1)+(e.staticInFor?",
+    "\":[Nn,yn],eof:Sn,\"else\":[Tn,yn]},Fn[jn]={",
+    ",an),Object.defineProperty(on.prototype,",
+    "attrs,class,staticClass,staticStyle,key",
+    ",$$el=$event.target,$$c=$$el.checked?(",
+    ":[Nn],eof:[En]},Fn[xn]={ws:[xn],",
+    ":[Nn,Cn],eof:[En,Cn]},Fn[Nn]={",
+    ")|new |typeof |void /g,zn=/"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "1.0.13",
+    "2.5.15",
+    "3.2.10",
+    "3.4.17",
+    "3.5.46"
+   ],
+   "version_keys": [
+    "version"
+   ],
+   "version_max_distance": 32559,
+   "version_nearest": true,
+   "version_nearest_checked": "5/5",
+   "version_phrases": [
+    "vue",
+    "vue.js"
+   ]
+  },
+  "zepto": {
+   "anchors": [
+    "isImmediatePropagationStopped",
+    ").getPropertyValue(",
+    ").replace(/_/g,",
+    "column-count",
+    "+ ++jsonpID,c=document.createElement(",
+    "?result=xhr.responseXML:dataType==",
+    "),e.parentNode.removeChild(e),",
+    "==getComputedStyle(this,",
+    ":scriptTypeRE.test(a)?",
+    ",html:htmlType,text:",
+    ",json:jsonType,xml:",
+    ",d,e,f,g={Webkit:",
+    ",cellpadding:",
+    ",cellspacing:",
+    ",frameborder:",
+    "==t?null:+t+"
+   ],
+   "min_hits": 3,
+   "trained_on": [
+    "0.0.1",
+    "0.0.2",
+    "1.0.0",
+    "1.1.6",
+    "1.1.7",
+    "1.2.0"
+   ],
+   "version_keys": [],
+   "version_max_distance": 50000,
+   "version_nearest": false,
+   "version_nearest_checked": "0/6",
+   "version_phrases": [
+    "zepto"
+   ]
+  }
+ },
+ "versions_recomputed": "build.py --versions-only (v3: getters, version phrases)"
+}

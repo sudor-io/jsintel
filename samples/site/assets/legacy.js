@@ -1,0 +1,2 @@
+var x=1;
+//# sourceMappingURL=data:application/json;charset=utf-8;base64,eyJ2ZXJzaW9uIjogMywgIm1hcHBpbmdzIjogIiIsICJzb3VyY2VzIjogWyJzcmMvbGVnYWN5L3JlcG9ydHMuanMiXSwgInNvdXJjZXNDb250ZW50IjogWyIkLmFqYXgoe3VybDogJy9sZWdhY3kvcmVwb3J0cy9leHBvcnQucGhwJywgdHlwZTogJ1BPU1QnLCBkYXRhOiB7Zm9ybWF0OiAnY3N2J319KTtcbiJdfQ==

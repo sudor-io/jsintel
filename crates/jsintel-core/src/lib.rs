@@ -1,0 +1,198 @@
+//! Shared data model for jsintel. Pure types, no logic beyond small helpers.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EndpointKind {
+    Http,
+    Websocket,
+    Eventsource,
+    Beacon,
+}
+
+/// Where in the analysed file something was found (1-based line, 0-based column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Location {
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Endpoint {
+    /// HTTP method when known (`GET`, `POST`, …).
+    pub method: Option<String>,
+    /// URL template. Unresolved pieces appear as `{name}` holes.
+    pub url: String,
+    pub kind: EndpointKind,
+    /// Which pattern produced this endpoint: fetch, axios, jquery, xhr, wrapper, string, …
+    pub source: String,
+    pub confidence: Confidence,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub query_params: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub body_params: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub headers: Vec<String>,
+    pub location: Location,
+}
+
+impl Endpoint {
+    /// Identity used for dedupe and diffing.
+    pub fn key(&self) -> (Option<&str>, &str) {
+        (self.method.as_deref(), self.url.as_str())
+    }
+}
+
+/// What a found value is, as far as static evidence allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretClass {
+    /// A credential that must not be exposed.
+    #[default]
+    Sensitive,
+    /// An identifier the provider designs to be visible in browsers (publishable keys, DSNs,
+    /// site keys, client IDs, anon JWTs). Exposure alone is not a finding.
+    Public,
+    /// The evidence does not say which: e.g. an `apiKey` of no known provider, or a value
+    /// shaped like a UUID or hash in a credential-named slot.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Secret {
+    pub kind: String,
+    /// Redacted preview, or the full value when the caller opted in.
+    pub value: String,
+    pub location: Location,
+    /// How to judge it, e.g. that a key type is public by design.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub class: SecretClass,
+    /// How sure the detector is that this is a real value of `kind` (provider format: high;
+    /// credential-named variable: low).
+    #[serde(default = "secret_confidence_default")]
+    pub confidence: Confidence,
+}
+
+fn secret_confidence_default() -> Confidence {
+    Confidence::High
+}
+
+/// How a reference to another script was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptSource {
+    /// Enumerated from a webpack runtime's chunk-filename function.
+    WebpackChunk,
+    /// `import("./x.js")`.
+    DynamicImport,
+    /// Next.js `_buildManifest.js` / `_ssgManifest.js`.
+    NextManifest,
+    /// A string literal that names a `.js` file.
+    StringRef,
+    /// `<script src>` / `<link rel=modulepreload|preload>` in HTML.
+    HtmlTag,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ScriptRef {
+    /// As written in the source (often relative to the bundle's public path).
+    pub url: String,
+    pub source: ScriptSource,
+}
+
+/// A GraphQL operation found in the code.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct GraphqlOp {
+    /// `query`, `mutation`, `subscription`, or `persisted` (only a hash is known).
+    pub operation: String,
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub variables: Vec<String>,
+    /// Persisted-query sha256 hash.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub hash: Option<String>,
+    /// Full document text when available (tagged templates, strings).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub document: Option<String>,
+    pub location: Location,
+}
+
+/// A path from attacker-influenced input to a dangerous DOM/JS sink.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomFlow {
+    /// e.g. `innerHTML`, `eval`, `document.write`, `location`.
+    pub sink: String,
+    /// e.g. `location.hash`, `message event data`.
+    pub source: String,
+    /// Extra context (e.g. "origin checked in handler").
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub note: Option<String>,
+    pub location: Location,
+}
+
+/// A third-party library identified in the bundle.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Library {
+    pub name: String,
+    pub version: String,
+    /// How it was identified (banner comment, version constant, …).
+    pub evidence: String,
+    /// Known advisories for this version.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub advisories: Vec<String>,
+    /// Where `advisories` came from: "built-in" (a small seed table, not exhaustive)
+    /// or "osv.dev".
+    #[serde(default = "builtin")]
+    pub advisories_from: String,
+}
+
+fn builtin() -> String {
+    "built-in".into()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// Path or URL of the analysed file. Sources rebuilt from a source map are named
+    /// `<map url>!<original path>`.
+    pub file: String,
+    /// The file or page whose analysis led to this one (crawl mode).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub discovered_from: Option<String>,
+    pub sha256: String,
+    pub bytes: usize,
+    pub endpoints: Vec<Endpoint>,
+    pub secrets: Vec<Secret>,
+    pub sourcemaps: Vec<String>,
+    pub hosts: Vec<String>,
+    /// Other scripts this file can load (lazy chunks, dynamic imports, manifests).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub scripts: Vec<ScriptRef>,
+    /// Client-side routes (router configs, Next.js pages).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub routes: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub graphql: Vec<GraphqlOp>,
+    /// Candidate DOM XSS flows (hints for manual review, not confirmed bugs).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub dom_flows: Vec<DomFlow>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub libraries: Vec<Library>,
+    /// Webpack public path (`__webpack_require__.p = "…"`) when it is a constant.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub public_path: Option<String>,
+    pub parse_errors: usize,
+    /// Set when the file was not analysed (too large, nested too deeply, …).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub skipped: Option<String>,
+}

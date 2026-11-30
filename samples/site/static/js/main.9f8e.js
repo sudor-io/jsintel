@@ -1,0 +1,2 @@
+(self.webpackChunkshop=self.webpackChunkshop||[]).push([[792],{1:function(e,t,n){var r=n(9669),a=n.n(r),i=a().create({baseURL:"https://api.shop-example.test/v3"});t.client=i;t.getCart=function(){return i.get("/cart")},t.checkout=function(e){return i.post("/checkout",{cartId:e.id,coupon:e.coupon})};var o="https://cdn.other-example.org/widget/loader.js"}}]);
+//# sourceMappingURL=main.9f8e.js.map

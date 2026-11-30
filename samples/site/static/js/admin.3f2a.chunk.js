@@ -1,0 +1,1 @@
+(self.webpackChunkshop=self.webpackChunkshop||[]).push([[179],{50:function(e,t,n){var r=n(1);t.removeUser=function(e){return fetch("/api/v3/admin/users/"+e.id,{method:"DELETE"})},t.impersonate=function(e){return fetch("/api/v3/admin/impersonate",{method:"POST",body:JSON.stringify({userId:e})})};var c=[{path:"/admin/users"},{path:"/admin/impersonate"}]}}]);
