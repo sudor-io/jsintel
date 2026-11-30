@@ -6,6 +6,7 @@ mod bindings;
 mod calls;
 mod dom;
 pub mod extract;
+pub mod fusion;
 pub mod input;
 pub mod libdb;
 mod filter;
@@ -116,6 +117,8 @@ pub struct Options {
     pub encoding: EncodingChoice,
     /// Parse mode (`--language`).
     pub language: LanguageChoice,
+    /// Library version decision policy (`--lib-version-policy`).
+    pub lib_policy: fusion::Policy,
 }
 
 /// Default per-input size limit: 20 MiB (20 971 520 bytes).
@@ -138,6 +141,7 @@ impl Default for Options {
             lib_db: None,
             encoding: EncodingChoice::Auto,
             language: LanguageChoice::Auto,
+            lib_policy: fusion::Policy::Conservative,
         }
     }
 }
@@ -460,7 +464,7 @@ fn run(
         prof.mark("graphql");
         report.dom_flows = dom::find_flows(program, &bindings, src, &lines);
         prof.mark("dom");
-        report.libraries = libs::find(program, src, &bindings, opts.lib_db.as_deref());
+        report.libraries = libs::find(program, src, &bindings, opts.lib_db.as_deref(), &opts.lib_policy);
     }
 
     prof.mark("libraries");

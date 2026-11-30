@@ -89,6 +89,17 @@ fn nesting_arg(s: &str) -> Result<u64, String> {
 }
 
 #[derive(Copy, Clone, ValueEnum)]
+enum LibPolicyArg {
+    /// Library-specific explicit evidence first; weaker evidence never overrides it;
+    /// disagreement and database ties give no version (default).
+    Conservative,
+    /// Experimental: one vote per independent evidence group.
+    Majority,
+    /// Experimental: reliability-weighted evidence; needs --lib-weights.
+    Weighted,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
 enum MinConf {
     Low,
     Medium,
@@ -153,6 +164,13 @@ struct Cli {
     /// tools/libfp/releases.py): the release whose strings fit the file best.
     #[arg(long, value_name = "PATH")]
     lib_db: Option<PathBuf>,
+    /// How library versions are decided from their evidence. The experimental policies are
+    /// not calibrated; their support values are not probabilities.
+    #[arg(long, value_enum, default_value_t = LibPolicyArg::Conservative)]
+    lib_version_policy: LibPolicyArg,
+    /// Versioned weights file for --lib-version-policy weighted (schema jsintel-lib-weights/1).
+    #[arg(long, value_name = "FILE")]
+    lib_weights: Option<PathBuf>,
 
     /// Crawl: maximum HTTP requests in total.
     #[arg(long, default_value_t = 1000)]
@@ -374,6 +392,23 @@ fn write_flow(w: &mut impl Write, f: &DomFlow, at: &str) -> io::Result<()> {
 }
 
 fn write_library(w: &mut impl Write, l: &Library) -> io::Result<()> {
+    if !l.version_is_exact() && !l.version_candidates.is_empty() {
+        let cands: Vec<&str> = l.version_candidates.iter().map(|c| c.version.as_str()).collect();
+        let status = l.version_status.as_deref().unwrap_or("unknown");
+        writeln!(
+            w,
+            "  {} {} {} {} — {status}: {}",
+            paint(style::LIBRARY, "[library]"),
+            paint(style::BOLD, &l.name),
+            l.version,
+            paint(style::DIM, format!("({})", l.evidence)),
+            cands.join(", ")
+        )?;
+        for a in &l.possible_advisories {
+            writeln!(w, "      {}", paint(style::DIM, format!("possible: {a}")))?;
+        }
+        return Ok(());
+    }
     write!(w, "  {} {} {} {}", paint(style::LIBRARY, "[library]"), paint(style::BOLD, &l.name), l.version, paint(style::DIM, format!("({})", l.evidence)))?;
     if l.advisories.is_empty() {
         if l.advisories_from.starts_with("osv") {
@@ -628,9 +663,31 @@ fn run(cli: Cli) -> i32 {
         },
         None => None,
     };
+    let lib_policy = match (cli.lib_version_policy, &cli.lib_weights) {
+        (LibPolicyArg::Conservative, None) => jsintel_analyze::fusion::Policy::Conservative,
+        (LibPolicyArg::Majority, None) => jsintel_analyze::fusion::Policy::Majority,
+        (LibPolicyArg::Weighted, Some(p)) => {
+            match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| jsintel_analyze::fusion::Weights::from_json(&t)) {
+                Ok(w) => jsintel_analyze::fusion::Policy::Weighted(std::sync::Arc::new(w)),
+                Err(e) => {
+                    eprintln!("jsintel: --lib-weights {}: {e}", p.display());
+                    return 2;
+                }
+            }
+        }
+        (LibPolicyArg::Weighted, None) => {
+            eprintln!("jsintel: --lib-version-policy weighted needs --lib-weights FILE (no calibrated weights ship with jsintel)");
+            return 2;
+        }
+        (_, Some(_)) => {
+            eprintln!("jsintel: --lib-weights applies only to --lib-version-policy weighted");
+            return 2;
+        }
+    };
     let opts = Options {
         show_secrets: cli.show_secrets,
         lib_db,
+        lib_policy,
         max_bytes: usize::try_from(cli.max_file_size).unwrap_or(usize::MAX),
         max_nesting: cli.max_nesting_depth as usize,
         encoding: match cli.encoding {

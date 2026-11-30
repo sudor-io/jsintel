@@ -14,17 +14,18 @@
 //!
 //! The advisory table is a small built-in seed; OSV (online or an offline export) replaces it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use aho_corasick::AhoCorasick;
-use jsintel_core::Library;
+use jsintel_core::{Library, VersionCandidate, VersionEvidence};
 use oxc_ast::ast::{Expression, ObjectExpression, ObjectPropertyKind, Program};
 use oxc_ast_visit::{Visit, walk};
 use regex::Regex;
 use serde::Deserialize;
 
 use crate::bindings::Bindings;
+use crate::fusion::{self, Attribution, Detector, Observation, Policy};
 use crate::tpl::unwrap;
 
 /// Our library name → npm package name, for OSV queries. Names are npm names already; older
@@ -332,15 +333,26 @@ pub fn advisories(name: &str, version: &str) -> Vec<String> {
 
 struct ConstVisitor<'v, 'c> {
     b: &'v Bindings<'c>,
-    found: Vec<(String, String, String)>,
+    /// (library, version, label, offset of the version text when the value is a literal here)
+    found: Vec<(String, String, String, Option<usize>)>,
     /// three.js `X.REVISION = e` where `e` resolves to "145"
-    three_revision: Option<String>,
+    three_revision: Option<(String, Option<usize>)>,
+}
+
+/// Offset of a string literal's text (after the quote and an optional `v`).
+fn literal_offset(e: &Expression, value: &str) -> Option<usize> {
+    match e {
+        Expression::StringLiteral(s) => Some(s.span.start as usize + 1 + usize::from(value.starts_with('v'))),
+        _ => None,
+    }
 }
 
 impl ConstVisitor<'_, '_> {
-    fn literal(&self, e: &Expression) -> Option<String> {
+    fn literal(&self, e: &Expression) -> Option<(String, Option<usize>)> {
         let v = self.b.resolve(e)?.as_literal()?;
-        parse_version(&v).map(|_| v)
+        parse_version(&v)?;
+        let at = literal_offset(e, &v);
+        Some((v, at))
     }
 }
 
@@ -350,7 +362,8 @@ impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
             if m.property.name == "REVISION" && self.three_revision.is_none() {
                 if let Some(v) = self.b.resolve(unwrap(&it.right)).and_then(|t| t.as_literal()) {
                     if !v.is_empty() && v.len() <= 3 && v.bytes().all(|c| c.is_ascii_digit()) {
-                        self.three_revision = Some(v);
+                        let at = literal_offset(unwrap(&it.right), &v);
+                        self.three_revision = Some((v, at));
                     }
                 }
             }
@@ -370,14 +383,14 @@ impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
             })
         };
         // jQuery.fn = { jquery: version, constructor: …, length: 0, … }
-        if let Some(v) = prop("jquery").and_then(|e| self.literal(unwrap(e))) {
-            self.found.push(("jquery".into(), v, "jQuery.fn.jquery".into()));
+        if let Some((v, at)) = prop("jquery").and_then(|e| self.literal(unwrap(e))) {
+            self.found.push(("jquery".into(), v, "jQuery.fn.jquery".into(), at));
         }
         // angular.version = { full: "1.8.2", major: 1, …, codeName: "…" }
         if prop("codeName").is_some() {
-            if let Some(v) = prop("full").and_then(|e| self.literal(unwrap(e))) {
+            if let Some((v, at)) = prop("full").and_then(|e| self.literal(unwrap(e))) {
                 if v.starts_with("1.") {
-                    self.found.push(("angular".into(), v, "angular.version".into()));
+                    self.found.push(("angular".into(), v, "angular.version".into(), at));
                 }
             }
         }
@@ -385,9 +398,43 @@ impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
     }
 }
 
-pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crate::libdb::LibDb>) -> Vec<Library> {
-    // name → (version, evidence); the first evidence for a name wins, in order of reliability.
-    let mut found: BTreeMap<String, (String, String)> = BTreeMap::new();
+/// Version observations and identity of one library in one file.
+#[derive(Default)]
+struct Entry {
+    /// "fingerprint (N anchors)" when the fingerprints identified it.
+    identity: Option<String>,
+    obs: Vec<Observation>,
+    /// Detectors that apply to this library.
+    applicable: BTreeSet<Detector>,
+}
+
+impl Entry {
+    fn add(&mut self, detector: Detector, version: String, at: Option<usize>, fallback: &str, attribution: Attribution, label: String) {
+        let span = at.map(|a| (a as u32, (a + version.len()) as u32));
+        let provenance = at.map_or_else(|| fallback.to_string(), |a| format!("@{a}"));
+        self.obs.push(Observation { detector, candidates: vec![version], provenance, span, attribution, label });
+    }
+}
+
+/// Where `version` occurs as a quoted literal, if exactly once: the shared provenance of an
+/// AST constant whose value was resolved through a variable.
+fn unique_literal(src: &str, version: &str) -> Option<usize> {
+    let mut at = None;
+    for q in ['"', '\''] {
+        let lit = format!("{q}{version}{q}");
+        for (i, _) in src.match_indices(lit.as_str()) {
+            if at.is_some() {
+                return None;
+            }
+            at = Some(i + 1);
+        }
+    }
+    at
+}
+
+pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crate::libdb::LibDb>, policy: &Policy) -> Vec<Library> {
+    // Every detector reports what it sees; `fusion::decide` chooses. No detector overrides another.
+    let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
 
     // 1. Fingerprints.
     let db = &*DB;
@@ -414,8 +461,8 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
         .map(|(lib, (ids, pos))| (lib, ids.len(), pos))
         .collect();
 
-    // 2. Banners (comments only); the version is used for a fingerprinted library too.
-    let mut banner: BTreeMap<String, String> = BTreeMap::new();
+    // 2. Banners (comments only): every banner, with the offset of its version text.
+    let mut banners: Vec<(String, String, usize)> = Vec::new();
     for (i, c) in program.comments.iter().enumerate() {
         let text = src.get(c.span.start as usize..c.span.end as usize).unwrap_or("");
         if let Some(caps) = BANNER.captures(text) {
@@ -429,16 +476,19 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
                     name = file;
                 }
             }
-            banner.entry(name).or_insert_with(|| caps[2].to_string());
+            let at = c.span.start as usize + caps.get(2).map_or(0, |m| m.start());
+            banners.push((name, caps[2].to_string(), at));
         }
     }
 
     // 3. AST version constants.
     let mut v = ConstVisitor { b, found: Vec::new(), three_revision: None };
     v.visit_program(program);
-    let three_revision = v.three_revision.clone().or_else(|| THREE_REVISION.captures(src).map(|c| c[1].to_string()));
-    let consts: BTreeMap<String, (String, String)> =
-        v.found.into_iter().map(|(n, ver, ev)| (n, (ver, ev))).collect();
+    let three_revision: Option<(String, Option<usize>)> = v
+        .three_revision
+        .clone()
+        .or_else(|| THREE_REVISION.captures(src).map(|c| (c[1].to_string(), c.get(1).map(|m| m.start()))));
+    let consts = v.found;
 
     // Version candidates for fingerprinted libraries: assignments to a learned version name,
     // nearest to the library's anchors.
@@ -457,8 +507,9 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
             SEMVER_LIT.captures_iter(src).map(|c| (c[1].to_string(), c.get(1).map_or(0, |m| m.start()))).collect(),
         )
     };
-    // Version phrases ("tinymce version 7.1.2") found in the file, per library.
-    let mut phrase_hits: HashMap<usize, Vec<(String, usize)>> = HashMap::new();
+    // Version phrases ("tinymce version 7.1.2") found in the file, per library: (version,
+    // phrase offset, version offset).
+    let mut phrase_hits: HashMap<usize, Vec<(String, usize, usize)>> = HashMap::new();
     if !present.is_empty() {
         let word = |b: Option<&u8>| b.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$');
         for m in db.phrases.find_overlapping_iter(src) {
@@ -472,7 +523,8 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
             let tail = &src[m.end()..];
             let tail = &tail[..tail.char_indices().nth(80).map_or(tail.len(), |(i, _)| i)];
             if let Some(c) = AFTER_PHRASE.captures(tail) {
-                phrase_hits.entry(db.phrase_owner[m.pattern().as_usize()]).or_default().push((c[1].to_string(), m.start()));
+                let at = m.end() + c.get(1).map_or(0, |g| g.start());
+                phrase_hits.entry(db.phrase_owner[m.pattern().as_usize()]).or_default().push((c[1].to_string(), m.start(), at));
             }
         }
     }
@@ -512,43 +564,152 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
             .min_by_key(|(_, _, p)| rank(*p));
         let by_phrase = phrase_hits
             .get(&lib)
-            .and_then(|hits| hits.iter().filter(|(_, p)| !foreign(lib, *p)).min_by_key(|(_, p)| rank(*p)));
-        let (version, how) = if let Some(v) = banner.get(&name) {
-            (v.clone(), "banner comment".to_string())
-        } else if let Some((v, ev)) = consts.get(&name) {
-            (v.clone(), ev.clone())
-        } else if let (Some(r), "three") = (&three_revision, name.as_str()) {
-            (format!("0.{r}.0"), "REVISION constant".to_string())
-        } else if let Some((v, _)) = by_phrase {
-            (v.clone(), "version phrase".to_string())
-        } else if let Some((k, v, _)) = by_key {
-            (v.clone(), format!("version constant `{k}`"))
-        } else if let Some((v, _)) =
-            literals.iter().filter(|(_, p)| fp.version_nearest && close(*p)).min_by_key(|(_, p)| rank(*p))
-        {
-            (v.clone(), "version literal nearest to its fingerprint".to_string())
-        } else {
-            ("unknown".to_string(), "no version found".to_string())
-        };
-        found.insert(name, (version, format!("fingerprint ({n} anchors); version: {how}")));
+            .and_then(|hits| hits.iter().filter(|(_, p, _)| !foreign(lib, *p)).min_by_key(|(_, p, _)| rank(*p)));
+        let nearest = literals.iter().filter(|(_, p)| fp.version_nearest && close(*p)).min_by_key(|(_, p)| rank(*p));
+        let e = entries.entry(name.clone()).or_default();
+        e.identity = Some(format!("fingerprint ({n} anchors)"));
+        if !fp.version_phrases.is_empty() {
+            e.applicable.insert(Detector::VersionPhrase);
+        }
+        if !fp.version_keys.is_empty() {
+            e.applicable.insert(Detector::VersionAssignment);
+        }
+        if fp.version_nearest {
+            e.applicable.insert(Detector::NearestLiteral);
+        }
+        if let Some((v, _, at)) = by_phrase {
+            e.add(Detector::VersionPhrase, v.clone(), Some(*at), "", Attribution::Probable, "version phrase".into());
+        }
+        if let Some((k, v, at)) = by_key {
+            e.add(Detector::VersionAssignment, v.clone(), Some(*at), "", Attribution::Probable, format!("version constant `{k}`"));
+        }
+        if let Some((v, at)) = nearest {
+            e.add(Detector::NearestLiteral, v.clone(), Some(*at), "", Attribution::Weak, "version literal nearest to its fingerprint".into());
+        }
     }
-    for (name, (version, ev)) in consts {
-        found.entry(name).or_insert((version, ev));
+    for (name, version, at) in banners {
+        let e = entries.entry(name).or_default();
+        e.add(Detector::Banner, version, Some(at), "", Attribution::Verified, "banner comment".into());
     }
-    for (name, version) in banner {
-        found.entry(name).or_insert((version, "banner comment".into()));
+    for (name, version, label, at) in consts {
+        let at = at.or_else(|| unique_literal(src, &version));
+        let fallback = format!("ast:{label}");
+        entries.entry(name).or_default().add(Detector::AstConstant, version, at, &fallback, Attribution::Verified, label);
     }
+    if let (Some((r, at)), Some(e)) = (&three_revision, entries.get_mut("three")) {
+        e.add(Detector::RevisionConstant, format!("0.{r}.0"), *at, "revision", Attribution::Verified, "REVISION constant".into());
+    }
+    for (name, e) in entries.iter_mut() {
+        e.applicable.insert(Detector::Banner);
+        if name == "jquery" || name == "angular" {
+            e.applicable.insert(Detector::AstConstant);
+        }
+        if name == "three" {
+            e.applicable.insert(Detector::RevisionConstant);
+        }
+    }
+    // 4. Optional release database: one more observation (its whole tie set), never an
+    // override. It also identifies a library the fingerprints missed, on strong evidence only.
     if let Some(rdb) = release_db {
         let (lits, segs) = db_features(src);
-        apply_release_db(&mut found, rdb.scan(lits, segs, version_features(src)));
+        for (name, m) in rdb.scan(lits, segs, version_features(src)) {
+            if m.found < 3 || m.releases.is_empty() {
+                continue;
+            }
+            let strong = m.found >= 8 && m.coverage >= 0.5 && m.foreign == 0;
+            if !entries.contains_key(&name) && !strong {
+                continue;
+            }
+            let attribution = if m.foreign == 0 && m.coverage >= 0.5 { Attribution::Probable } else { Attribution::Weak };
+            let e = entries.entry(name).or_default();
+            e.obs.push(Observation {
+                detector: Detector::ReleaseDb,
+                candidates: m.releases.clone(),
+                provenance: "release_db".into(),
+                span: None,
+                attribution,
+                label: release_db_label(&m),
+            });
+        }
+        for e in entries.values_mut() {
+            e.applicable.insert(Detector::ReleaseDb);
+        }
     }
-    found
-        .into_iter()
-        .map(|(name, (version, evidence))| {
-            let advisories = advisories(&name, &version);
-            Library { name, version, evidence, advisories, advisories_from: "built-in".into() }
-        })
-        .collect()
+    entries.into_iter().map(|(name, e)| library(name, e, policy)).collect()
+}
+
+fn release_db_label(m: &crate::libdb::Match) -> String {
+    let range = if m.releases.len() == 1 {
+        m.releases[0].clone()
+    } else {
+        format!("{} to {} ({} releases with the same strings)", m.releases[0], m.releases[m.releases.len() - 1], m.releases.len())
+    };
+    let split = if m.version_features > 0 { format!(" (tie split by {} version features)", m.version_features) } else { String::new() };
+    format!("release database: {range}{split}; {} of its strings found, {} foreign", m.found, m.foreign)
+}
+
+/// One library finding from its evidence: decision, evidence string, advisories.
+fn library(name: String, e: Entry, policy: &Policy) -> Library {
+    let d = fusion::decide(&e.obs, policy);
+    let mut evidence = match &e.identity {
+        Some(id) => format!("{id}; version: {}", d.how),
+        None => d.how.clone(),
+    };
+    // The release database's view is always stated, also when it did not decide.
+    if let Some(db) = e.obs.iter().find(|o| o.detector == Detector::ReleaseDb) {
+        if d.how != db.label {
+            evidence = format!("{evidence}; {}", db.label);
+        }
+    }
+    let version = d.version.clone().unwrap_or_else(|| "unknown".to_string());
+    let exact = d.status == fusion::Status::Exact;
+    let confirmed = if exact { advisories(&name, &version) } else { vec![] };
+    // What would apply if a candidate is the real version: possible, not confirmed.
+    let mut possible_advisories: Vec<String> = Vec::new();
+    if !exact {
+        for c in &d.candidates {
+            for a in advisories(&name, &c.version) {
+                let line = format!("if {}: {a}", c.version);
+                if !possible_advisories.contains(&line) {
+                    possible_advisories.push(line);
+                }
+            }
+        }
+    }
+    let found: BTreeSet<Detector> = e.obs.iter().map(|o| o.detector).collect();
+    Library {
+        advisories: confirmed,
+        advisories_from: "built-in".into(),
+        version_status: Some(d.status.name().to_string()),
+        version_policy: Some(policy.label()),
+        version_candidates: if d.candidates.len() > 1 || !exact {
+            d.candidates
+                .iter()
+                .map(|c| VersionCandidate { version: c.version.clone(), groups: c.groups, support_permille: c.support_permille })
+                .collect()
+        } else {
+            vec![]
+        },
+        version_evidence: e
+            .obs
+            .iter()
+            .map(|o| VersionEvidence {
+                detector: o.detector.name().into(),
+                family: o.detector.family().into(),
+                status: if o.candidates.len() == 1 { "candidate".into() } else { "ambiguous".into() },
+                candidates: o.candidates.clone(),
+                provenance: o.provenance.clone(),
+                attribution: o.attribution.name().into(),
+                span: o.span,
+                details: o.label.clone(),
+            })
+            .collect(),
+        version_abstained: e.applicable.difference(&found).map(|d| d.name().to_string()).collect(),
+        possible_advisories,
+        name,
+        version,
+        evidence,
+    }
 }
 
 /// String literals exactly as the release database was built (tools/libfp/build.py `STRING` and
@@ -623,36 +784,6 @@ fn version_features(src: &str) -> std::collections::HashSet<u64> {
         }
     }
     out
-}
-
-/// The release database decides versions: the release whose strings fit the file best. A
-/// version the file states is kept when it is one of the best-fitting releases. It also
-/// identifies a library the fingerprints missed, on strong evidence only.
-fn apply_release_db(found: &mut BTreeMap<String, (String, String)>, matches: HashMap<String, crate::libdb::Match>) {
-    for (name, m) in matches {
-        if m.found < 3 || m.releases.is_empty() {
-            continue;
-        }
-        let range = if m.releases.len() == 1 {
-            m.releases[0].clone()
-        } else {
-            format!("{} to {} ({} releases with the same strings)", m.releases[0], m.releases[m.releases.len() - 1], m.releases.len())
-        };
-        let split = if m.version_features > 0 { format!(" (tie split by {} version features)", m.version_features) } else { String::new() };
-        let how = format!("release database: {range}{split}; {} of its strings found, {} foreign", m.found, m.foreign);
-        match found.get_mut(&name) {
-            Some((version, evidence)) => {
-                if !m.releases.iter().any(|r| r == version) {
-                    *version = m.releases[0].clone();
-                }
-                *evidence = format!("{evidence}; {how}");
-            }
-            None if m.found >= 8 && m.coverage >= 0.5 && m.foreign == 0 => {
-                found.insert(name, (m.releases[0].clone(), how));
-            }
-            None => {}
-        }
-    }
 }
 
 #[cfg(test)]

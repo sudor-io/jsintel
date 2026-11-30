@@ -440,3 +440,56 @@ fn text_output_states_partial_analysis() {
     assert!(o.stdout.contains("[partial]"), "{}", o.stdout);
     assert!(Path::new(&f).exists());
 }
+
+#[test]
+fn library_version_policy_flags() {
+    let t = Tmp::new("libpolicy");
+    let f = t.file(
+        "jq.js",
+        "/*! jQuery v3.7.1 */ var S=function(){};S.fn=S.prototype={jquery:\"1.12.4\",constructor:S};",
+    );
+    let lib = |o: &Out| o.reports[0]["libraries"][0].clone();
+    let o = jsonl(&[], &[&f]);
+    assert_eq!(lib(&o)["version_status"], "conflict");
+    assert_eq!(lib(&o)["version_policy"], "conservative");
+    let o = jsonl(&["--lib-version-policy", "majority"], &[&f]);
+    assert_eq!(lib(&o)["version_policy"], "majority (experimental)");
+    // weighted needs explicit, versioned weights; weights need weighted
+    assert_eq!(jsintel(&["--lib-version-policy", "weighted", &f]).code, 2);
+    let w = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../jsintel-analyze/tests/fixtures/lib-weights-illustrative.json"
+    );
+    assert_eq!(jsintel(&["--lib-weights", w, &f]).code, 2);
+    let o = jsonl(
+        &["--lib-version-policy", "weighted", "--lib-weights", w],
+        &[&f],
+    );
+    assert!(
+        lib(&o)["version_policy"]
+            .as_str()
+            .unwrap()
+            .contains("NOT calibrated")
+    );
+    let bad = t.file("bad.json", "{\"schema\": \"x\"}");
+    assert_eq!(
+        jsintel(&[
+            "--lib-version-policy",
+            "weighted",
+            "--lib-weights",
+            &bad,
+            &f
+        ])
+        .code,
+        2
+    );
+    // text output names the candidates of an undecided version
+    let o = jsintel(&["--no-banner", "--color", "never", &f]);
+    assert!(
+        o.stdout.contains("conflict: 3.7.1, 1.12.4")
+            || o.stdout.contains("conflict: 1.12.4, 3.7.1"),
+        "{}",
+        o.stdout
+    );
+    assert!(o.stdout.contains("possible: if 1.12.4"), "{}", o.stdout);
+}
