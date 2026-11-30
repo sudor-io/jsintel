@@ -177,25 +177,25 @@ pub fn diff(old: &Surface, new: &Surface) -> Vec<Item> {
 
 pub fn print_text(items: &[Item], w: &mut impl Write) -> io::Result<()> {
     if items.is_empty() {
-        return writeln!(w, "== no attack-surface changes");
+        return writeln!(w, "{}", crate::style::paint(crate::style::HEADER, "== no attack-surface changes"));
     }
     let count = |c: Change| items.iter().filter(|i| i.change == c).count();
-    writeln!(
-        w,
+    let header = format!(
         "== attack-surface changes: {} added, {} removed, {} changed",
         count(Change::Added),
         count(Change::Removed),
         count(Change::Changed)
-    )?;
+    );
+    writeln!(w, "{}", crate::style::paint(crate::style::HEADER, header))?;
     for i in items {
-        let sign = match i.change {
-            Change::Added => '+',
-            Change::Removed => '-',
-            Change::Changed => '~',
+        let (sign, st) = match i.change {
+            Change::Added => ('+', crate::style::ADDED),
+            Change::Removed => ('-', crate::style::REMOVED),
+            Change::Changed => ('~', crate::style::CHANGED),
         };
-        write!(w, "  {sign} [{}] {}", i.kind, i.item)?;
+        write!(w, "  {} {} {}", crate::style::paint(st, sign), crate::style::paint(crate::style::DIM, format!("[{}]", i.kind)), i.item)?;
         if let Some(d) = &i.detail {
-            write!(w, "   ({d})")?;
+            write!(w, "   {}", crate::style::paint(crate::style::DIM, format!("({d})")))?;
         }
         writeln!(w)?;
     }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Text output: logo banner (stderr, terminals only), colours by confidence, HTTP method and
+  finding type, and a totals line after local files. New flags `--color auto|always|never`
+  and `--no-banner`; `NO_COLOR` is respected. Piped text and JSON output are unchanged.
+
 ## 0.1.0 — 2026-11-30
 
 First public, source-available release (PolyForm Noncommercial 1.0.0).

@@ -18,6 +18,56 @@ cargo build --release --locked        # binary: ./target/release/jsintel
 cargo install --path crates/jsintel-cli --locked
 ```
 
+## Sample output
+
+`jsintel samples/` in a terminal (colours not shown here):
+
+```text
+   _         _           _            _
+  (_)  ___  (_)  _ __   | |_    ___  | |
+  | | / __| | | | '_ \  | __|  / _ \ | |
+  | | \__ \ | | | | | | | |_  |  __/ | |
+ _/ | |___/ |_| |_| |_|  \__|  \___| |_|
+|__/   static JavaScript attack-surface analysis v0.1.0
+       use only on targets you are authorised to test
+
+== samples/app.js  (1722 bytes, 0 parse errors)
+  [low ] ?       https://api.shop-example.com   (string @2:17)
+  [low ] ?       /users   (string @4:27)
+  [low ] ?       /orders   (string @4:53)
+  [low ] ?       /orders/export   (string @4:72)
+  [low ] ?       https://api.shop-example.com/v2   (string @6:36)
+  [high] GET     https://api.shop-example.com/v2/users/{id}?expand=roles   (fetch @9:20) query=expand headers=Authorization,X-Tenant
+  [high] POST    https://api.shop-example.com/v2/orders   (axios @17:9) body=sku,qty,coupon headers=X-Idempotency-Key
+  [high] GET     https://api.shop-example.com/v2/orders/export   (axios @21:9) query=from,to,format
+  [high] PUT     /internal/feature-flags   (axios @24:0) body=flag,enabled
+  [high] POST    /legacy/report.php   (jquery @26:0) body=reportId,debug
+  [high] GET     /legacy/search.php   (jquery @27:0) query=q
+  [high] DELETE  /admin/users/{userId}   (xhr @30:0)
+  [high] ?       wss://realtime.shop-example.com/socket?token={t}   (websocket @32:11) query=token
+  [high] POST    /telemetry/collect   (beacon @33:0)
+  [secret] google_api_key AIza…l123 [public, High] @44:23  (Google API key. Keys used in browser code (Maps, Firebase) are public by design: report only if it is unrestricted (no HTTP-referrer / API restrictions) or enables a billable API)
+  [route] /admin/debug
+  [route] /settings/billing
+  [sourcemap] app.js.map
+  [hosts] api.shop-example.com, realtime.shop-example.com
+…  (9 more files)
+== samples/site/static/js/vendor.1c2d.js  (628 bytes, 0 parse errors)
+  [high] POST    /api/v3/profile/email   (fetch+wrapper @5:0) body=email,otp
+  [graphql] mutation UpdateEmail vars=email
+  [dom-xss?] postMessage data -> innerHTML @6:89 (no origin check in handler)
+  [library] jquery 3.4.1 (banner comment) — 1 advisory (built-in):
+      CVE-2020-11022 / CVE-2020-11023 (XSS in htmlPrefilter)
+
+== 11 files: 36 endpoints, 3 secrets, 7 routes, 1 GraphQL operation, 2 DOM XSS hints, 1 library
+```
+
+The logo banner goes to stderr and only when it is a terminal; colours are used only when
+writing to a terminal. Piped or saved output is plain text, and `-f jsonl` is unchanged.
+`--no-banner`, `--color never` (or the `NO_COLOR` environment variable) turn them off.
+The v0.1.0-alpha binaries print the same findings without the banner, colours and the final
+totals line.
+
 ## Analyse local files
 
 ```bash

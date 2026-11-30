@@ -1,7 +1,8 @@
 mod diff;
+mod style;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use jsintel_analyze::{ModuleTable, Options, RECOMMENDED_STACK, analyze_linked};
 use jsintel_core::{Confidence, DomFlow, Endpoint, GraphqlOp, Library, Report};
 use jsintel_fetch::{CrawlConfig, CrawlStats, crawl, osv};
 use rayon::prelude::*;
+use style::paint;
 use url::Url;
 use walkdir::WalkDir;
 
@@ -19,6 +21,24 @@ enum Format {
     Jsonl,
     /// Human-readable summary.
     Text,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum ColorWhen {
+    /// Colour when writing to a terminal (and NO_COLOR is not set).
+    Auto,
+    Always,
+    Never,
+}
+
+impl ColorWhen {
+    fn choice(self) -> anstream::ColorChoice {
+        match self {
+            ColorWhen::Auto => anstream::ColorChoice::Auto,
+            ColorWhen::Always => anstream::ColorChoice::Always,
+            ColorWhen::Never => anstream::ColorChoice::Never,
+        }
+    }
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -37,7 +57,7 @@ enum MinConf {
 /// With `--diff OLD.jsonl`, only the changes against that earlier run are printed:
 /// `jsintel --diff monday.jsonl https://app.example.com/` (exit code 3 = changes).
 #[derive(Parser)]
-#[command(name = "jsintel", version)]
+#[command(name = "jsintel", version, before_help = style::LOGO_PLAIN)]
 struct Cli {
     /// Files, directories, "-" for stdin, or http(s):// URLs to crawl.
     #[arg(required = true)]
@@ -50,6 +70,12 @@ struct Cli {
     /// Print secret values in full (redacted by default).
     #[arg(long)]
     show_secrets: bool,
+    /// Coloured text output.
+    #[arg(long, value_enum, default_value_t = ColorWhen::Auto, value_name = "WHEN")]
+    color: ColorWhen,
+    /// Don't print the logo banner (it is only shown when stderr is a terminal).
+    #[arg(long)]
+    no_banner: bool,
     /// Print only what changed since an earlier run saved with `-f jsonl`.
     #[arg(long, value_name = "OLD.jsonl")]
     diff: Option<PathBuf>,
@@ -201,11 +227,18 @@ fn conf_label(c: Confidence) -> &'static str {
 }
 
 fn write_endpoint(w: &mut impl Write, e: &Endpoint, suffix: &str) -> io::Result<()> {
-    write!(w, "  [{}] {:<7} {}", conf_label(e.confidence), e.method.as_deref().unwrap_or("?"), e.url)?;
-    write!(w, "   ({}{suffix})", e.source)?;
+    let m = e.method.as_deref().unwrap_or("?");
+    write!(
+        w,
+        "  [{}] {:<7} {}",
+        paint(style::confidence(e.confidence), conf_label(e.confidence)),
+        paint(style::method(m), m),
+        paint(style::BOLD, &e.url)
+    )?;
+    write!(w, "   {}", paint(style::DIM, format!("({}{suffix})", e.source)))?;
     for (label, v) in [("query", &e.query_params), ("body", &e.body_params), ("headers", &e.headers)] {
         if !v.is_empty() {
-            write!(w, " {label}={}", v.join(","))?;
+            write!(w, " {}{}", paint(style::DIM, format!("{label}=")), v.join(","))?;
         }
     }
     writeln!(w)
@@ -224,47 +257,54 @@ fn has_findings(r: &Report) -> bool {
 
 fn write_graphql(w: &mut impl Write, g: &GraphqlOp) -> io::Result<()> {
     match (&g.name, &g.hash) {
-        (_, Some(h)) => write!(w, "  [graphql] {} sha256:{}…", g.operation, &h[..h.len().min(16)])?,
-        (Some(n), None) => write!(w, "  [graphql] {} {n}", g.operation)?,
-        (None, None) => write!(w, "  [graphql] {} (anonymous)", g.operation)?,
+        (_, Some(h)) => write!(w, "  {} {} sha256:{}…", paint(style::GRAPHQL, "[graphql]"), g.operation, &h[..h.len().min(16)])?,
+        (Some(n), None) => write!(w, "  {} {} {}", paint(style::GRAPHQL, "[graphql]"), g.operation, paint(style::BOLD, n))?,
+        (None, None) => write!(w, "  {} {} (anonymous)", paint(style::GRAPHQL, "[graphql]"), g.operation)?,
     }
     if !g.variables.is_empty() {
-        write!(w, " vars={}", g.variables.join(","))?;
+        write!(w, " {}{}", paint(style::DIM, "vars="), g.variables.join(","))?;
     }
     writeln!(w)
 }
 
 fn write_flow(w: &mut impl Write, f: &DomFlow, at: &str) -> io::Result<()> {
-    write!(w, "  [dom-xss?] {} -> {}{at}", f.source, f.sink)?;
+    write!(w, "  {} {} -> {}{}", paint(style::DOM, "[dom-xss?]"), f.source, paint(style::BOLD, &f.sink), paint(style::DIM, at))?;
     if let Some(n) = &f.note {
-        write!(w, " ({n})")?;
+        write!(w, " {}", paint(style::DIM, format!("({n})")))?;
     }
     writeln!(w)
 }
 
 fn write_library(w: &mut impl Write, l: &Library) -> io::Result<()> {
-    write!(w, "  [library] {} {} ({})", l.name, l.version, l.evidence)?;
+    write!(w, "  {} {} {} {}", paint(style::LIBRARY, "[library]"), paint(style::BOLD, &l.name), l.version, paint(style::DIM, format!("({})", l.evidence)))?;
     if l.advisories.is_empty() {
         if l.advisories_from.starts_with("osv") {
             write!(w, " — no known vulnerabilities in OSV")?;
         }
         return writeln!(w);
     }
-    writeln!(w, " — {} advisor{} ({}):", l.advisories.len(), if l.advisories.len() == 1 { "y" } else { "ies" }, l.advisories_from)?;
+    let n = format!("{} advisor{}", l.advisories.len(), if l.advisories.len() == 1 { "y" } else { "ies" });
+    writeln!(w, " — {} ({}):", paint(style::ADVISORY, n), l.advisories_from)?;
     for a in &l.advisories {
-        writeln!(w, "      {a}")?;
+        writeln!(w, "      {}", paint(style::ADVISORY, a))?;
     }
     Ok(())
 }
 
 fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
-    write!(w, "== {}  ({} bytes, {} parse errors)", r.file, r.bytes, r.parse_errors)?;
+    write!(
+        w,
+        "{} {}  {}",
+        paint(style::HEADER, "=="),
+        paint(style::HEADER, &r.file),
+        paint(style::DIM, format!("({} bytes, {} parse errors)", r.bytes, r.parse_errors))
+    )?;
     if let Some(from) = &r.discovered_from {
-        write!(w, "  <- {from}")?;
+        write!(w, "  {}", paint(style::DIM, format!("<- {from}")))?;
     }
     writeln!(w)?;
     if let Some(why) = &r.skipped {
-        writeln!(w, "  [skipped] {why}")?;
+        writeln!(w, "  {} {why}", paint(style::SKIPPED, "[skipped]"))?;
     }
     for e in &r.endpoints {
         write_endpoint(w, e, &format!(" @{}:{}", e.location.line, e.location.column))?;
@@ -275,14 +315,23 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
             jsintel_core::SecretClass::Public => "public",
             jsintel_core::SecretClass::Unknown => "unknown",
         };
-        write!(w, "  [secret] {} {} [{class}, {:?}] @{}:{}", s.kind, s.value, s.confidence, s.location.line, s.location.column)?;
+        let st = style::secret(s.class);
+        write!(
+            w,
+            "  {} {} {} {} {}",
+            paint(st, "[secret]"),
+            s.kind,
+            paint(style::BOLD, &s.value),
+            paint(st, format!("[{class}, {:?}]", s.confidence)),
+            paint(style::DIM, format!("@{}:{}", s.location.line, s.location.column))
+        )?;
         match &s.note {
-            Some(n) => writeln!(w, "  ({n})")?,
+            Some(n) => writeln!(w, "  {}", paint(style::DIM, format!("({n})")))?,
             None => writeln!(w)?,
         }
     }
     for route in &r.routes {
-        writeln!(w, "  [route] {route}")?;
+        writeln!(w, "  {} {route}", paint(style::ROUTE, "[route]"))?;
     }
     for g in &r.graphql {
         write_graphql(w, g)?;
@@ -299,16 +348,16 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
             *by.entry(format!("{:?}", s.source)).or_default() += 1;
         }
         let parts: Vec<String> = by.into_iter().map(|(k, n)| format!("{n} {k}")).collect();
-        writeln!(w, "  [scripts] {}", parts.join(", "))?;
+        writeln!(w, "  {} {}", paint(style::DIM, "[scripts]"), parts.join(", "))?;
     }
     if let Some(pp) = &r.public_path {
-        writeln!(w, "  [public-path] {pp}")?;
+        writeln!(w, "  {} {pp}", paint(style::DIM, "[public-path]"))?;
     }
     for m in &r.sourcemaps {
-        writeln!(w, "  [sourcemap] {m}")?;
+        writeln!(w, "  {} {m}", paint(style::DIM, "[sourcemap]"))?;
     }
     if !r.hosts.is_empty() {
-        writeln!(w, "  [hosts] {}", r.hosts.join(", "))?;
+        writeln!(w, "  {} {}", paint(style::DIM, "[hosts]"), r.hosts.join(", "))?;
     }
     Ok(())
 }
@@ -362,19 +411,19 @@ impl Summary {
     }
 
     fn print(&self, w: &mut impl Write) -> io::Result<()> {
-        writeln!(
-            w,
-            "\n== crawl summary: {} unique endpoints, {} routes, {} GraphQL operations, {} DOM XSS hints, {} libraries, {} secrets, {} files",
+        let line = format!(
+            "== crawl summary: {} unique endpoints, {} routes, {} GraphQL operations, {} DOM XSS hints, {} libraries, {} secrets, {} files",
             self.endpoints.len(), self.routes.len(), self.graphql.len(), self.dom_flows.len(),
             self.libraries.len(), self.secrets, self.files
-        )?;
+        );
+        writeln!(w, "\n{}", paint(style::HEADER, line))?;
         let mut eps: Vec<_> = self.endpoints.values().collect();
         eps.sort_by(|a, b| b.0.confidence.cmp(&a.0.confidence).then(a.0.url.cmp(&b.0.url)));
         for (e, n) in eps {
             write_endpoint(w, e, &format!(", {n} file{}", if *n == 1 { "" } else { "s" }))?;
         }
         for r in &self.routes {
-            writeln!(w, "  [route] {r}")?;
+            writeln!(w, "  {} {r}", paint(style::ROUTE, "[route]"))?;
         }
         for g in self.graphql.values() {
             write_graphql(w, g)?;
@@ -386,9 +435,48 @@ impl Summary {
             write_library(w, l)?;
         }
         if !self.hosts.is_empty() {
-            writeln!(w, "  [hosts] {}", self.hosts.iter().cloned().collect::<Vec<_>>().join(", "))?;
+            writeln!(w, "  {} {}", paint(style::DIM, "[hosts]"), self.hosts.iter().cloned().collect::<Vec<_>>().join(", "))?;
         }
         Ok(())
+    }
+}
+
+/// Counts over the local files printed in this run.
+#[derive(Default)]
+struct Totals {
+    files: usize,
+    endpoints: usize,
+    secrets: usize,
+    routes: usize,
+    graphql: usize,
+    dom_flows: usize,
+    libraries: usize,
+}
+
+impl Totals {
+    fn add(&mut self, r: &Report) {
+        self.files += 1;
+        self.endpoints += r.endpoints.len();
+        self.secrets += r.secrets.len();
+        self.routes += r.routes.len();
+        self.graphql += r.graphql.len();
+        self.dom_flows += r.dom_flows.len();
+        self.libraries += r.libraries.len();
+    }
+
+    fn print(&self, w: &mut impl Write) -> io::Result<()> {
+        let n = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let line = format!(
+            "== {}: {}, {}, {}, {}, {}, {}",
+            n(self.files, "file", "files"),
+            n(self.endpoints, "endpoint", "endpoints"),
+            n(self.secrets, "secret", "secrets"),
+            n(self.routes, "route", "routes"),
+            n(self.graphql, "GraphQL operation", "GraphQL operations"),
+            n(self.dom_flows, "DOM XSS hint", "DOM XSS hints"),
+            n(self.libraries, "library", "libraries"),
+        );
+        writeln!(w, "\n{}", paint(style::HEADER, line))
     }
 }
 
@@ -441,9 +529,15 @@ fn run(cli: Cli) -> i32 {
     let (urls, paths): (Vec<&String>, Vec<&String>) =
         cli.inputs.iter().partition(|i| i.starts_with("http://") || i.starts_with("https://"));
 
-    let stdout = io::stdout();
-    let mut w = io::BufWriter::new(stdout.lock());
+    let choice = cli.color.choice();
+    if !cli.no_banner && io::stderr().is_terminal() {
+        let _ = style::banner(&mut anstream::AutoStream::new(io::stderr().lock(), choice));
+    }
+    // Styles are stripped here when colour is off (pipe, file, NO_COLOR, --color never).
+    let tty = io::stdout().is_terminal();
+    let mut w = io::BufWriter::new(anstream::AutoStream::new(io::stdout().lock(), choice));
     let mut code = 0;
+    let mut totals = Totals::default();
 
     // --diff: collect this run's surface instead of printing it.
     let old = match &cli.diff {
@@ -568,7 +662,14 @@ fn run(cli: Cli) -> i32 {
             s.add(&r);
         } else if emit(&mut r, &cli, min, &mut w, false).is_err() {
             return 0; // broken pipe
+        } else {
+            totals.add(&r);
         }
+    }
+    // A one-line total after local files, for people reading in a terminal (never in
+    // piped or JSON output, which stay exactly as before).
+    if tty && matches!(cli.format, Format::Text) && surface.is_none() && urls.is_empty() && totals.files > 1 {
+        let _ = totals.print(&mut w);
     }
 
     // URLs.
