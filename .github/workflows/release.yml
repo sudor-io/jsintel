@@ -1,0 +1,299 @@
+name: release
+
+# Builds release binaries from an existing tag. Run manually:
+#   publish=false  -> build, test, smoke-test, package and SBOM only (artifacts kept 7 days)
+#   publish=true   -> the same, then a GitHub pre-release with every archive, the SBOM and
+#                     SHA256SUMS, only if every job above succeeded.
+# The tag and the source tree are never modified; nothing is committed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build
+        required: true
+        default: v0.1.0-alpha
+      expected_commit:
+        description: Commit the tag must point to (the build stops if it does not)
+        required: true
+        default: fa17b1b83c216c2afaf5e3015eb1ae1a106def0f
+      publish:
+        description: Publish a GitHub pre-release after all checks pass
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: never
+  # Optimised release builds without changing Cargo.toml (the tagged source stays as is).
+  CARGO_PROFILE_RELEASE_LTO: "fat"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+  CARGO_PROFILE_RELEASE_STRIP: "symbols"
+
+jobs:
+  verify-tag:
+    name: verify tag
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - id: check
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          EXPECTED: ${{ inputs.expected_commit }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          echo "tag $TAG -> $sha"
+          [ "$sha" = "$EXPECTED" ] || { echo "::error::tag $TAG points to $sha, expected $EXPECTED"; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "crate version $version"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.target }}
+    needs: verify-tag
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu,  os: ubuntu-22.04,     archive: tar.gz }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, archive: tar.gz }
+          - { target: x86_64-apple-darwin,       os: macos-15-intel,   archive: tar.gz }
+          - { target: aarch64-apple-darwin,      os: macos-15,         archive: tar.gz }
+          - { target: x86_64-pc-windows-msvc,    os: windows-2025,     archive: zip }
+          - { target: aarch64-pc-windows-msvc,   os: windows-11-arm,   archive: zip }
+    env:
+      TARGET: ${{ matrix.target }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify-tag.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install Rust (pinned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            case "$RUNNER_OS" in
+              Windows)
+                arch=$([ "$RUNNER_ARCH" = ARM64 ] && echo aarch64 || echo x86_64)
+                curl -sSfL -o rustup-init.exe "https://static.rust-lang.org/rustup/dist/${arch}-pc-windows-msvc/rustup-init.exe"
+                ./rustup-init.exe -y --profile minimal --default-toolchain none
+                rm rustup-init.exe
+                echo "$USERPROFILE\\.cargo\\bin" >> "$GITHUB_PATH"
+                export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH" ;;
+              *)
+                curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+                echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+                export PATH="$HOME/.cargo/bin:$PATH" ;;
+            esac
+          fi
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
+          rustup default "$RUST_TOOLCHAIN"
+          rustc -vV
+          cargo -V
+
+      - name: Test
+        shell: bash
+        run: cargo test --release --locked --target "$TARGET"
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --target "$TARGET" --bin jsintel
+
+      - name: Smoke test the binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
+          BIN="target/$TARGET/release/jsintel$ext"
+          ls -l "$BIN"
+          # 1. version matches the crate version
+          "$BIN" --version | tee version.txt
+          grep -qx "jsintel ${{ needs.verify-tag.outputs.version }}" <(tr -d '\r' < version.txt)
+          # 2. help renders
+          "$BIN" --help > help.txt
+          grep -q -- "--diff" help.txt
+          # 3. analyses the bundled samples and finds endpoints
+          "$BIN" -f jsonl samples/ > new.jsonl
+          tr -d '\r' < new.jsonl > new.lf && mv new.lf new.jsonl
+          lines=$(wc -l < new.jsonl); echo "jsonl lines: $lines"
+          [ "$lines" -ge 5 ]
+          grep -q '"endpoints"' new.jsonl
+          grep -q '/api/' new.jsonl
+          # 4. text output works
+          "$BIN" samples/app.js > text.txt
+          [ -s text.txt ]
+          # 5. saved runs read back, diff exit codes: 0 = no change, 3 = changes
+          "$BIN" -f jsonl samples/app.js > old.jsonl
+          set +e
+          "$BIN" --diff new.jsonl new.jsonl > /dev/null; same=$?
+          "$BIN" --diff old.jsonl new.jsonl > /dev/null; changed=$?
+          set -e
+          echo "diff exit codes: same=$same changed=$changed"
+          [ "$same" -eq 0 ] && [ "$changed" -eq 3 ]
+          # 6. secrets stay redacted by default (sample contains a fake key)
+          ! grep -q 'AIzaSyD3x4mPl3' new.jsonl
+
+      - name: Package
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
+          name="jsintel-${TAG}-${TARGET}"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/jsintel$ext" "dist/$name/"
+          cp LICENSE.md NOTICE README.md RESPONSIBLE-USE.md CHANGELOG.md "dist/$name/"
+          {
+            echo "JSIntel ${TAG} (${TARGET})"
+            echo "Licence: PolyForm Noncommercial 1.0.0 (LICENSE.md). Use only on targets you are authorised to test (RESPONSIBLE-USE.md)."
+            echo
+            echo "Examples:"
+            echo "  jsintel samples/                       analyse local files"
+            echo "  jsintel -f jsonl https://app.example.com/  crawl a site you are authorised to test"
+            echo "  jsintel --diff old.jsonl new.jsonl     compare two saved runs (exit code 3 = changes)"
+            echo
+            echo "Full options (jsintel --help):"
+            echo
+            cat help.txt
+          } > "dist/$name/USAGE.txt"
+          cd dist
+          if [ "${{ matrix.archive }}" = zip ]; then
+            if command -v 7z >/dev/null; then 7z a -tzip -mx=9 "$name.zip" "$name" > /dev/null
+            else pwsh -NoProfile -Command "Compress-Archive -Path '$name' -DestinationPath '$name.zip'"; fi
+            file="$name.zip"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            file="$name.tar.gz"
+          fi
+          if command -v sha256sum >/dev/null; then sha256sum "$file" > "$file.sha256"; else shasum -a 256 "$file" > "$file.sha256"; fi
+          cat "$file.sha256"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.target }}
+          path: |
+            dist/${{ steps.pkg.outputs.file }}
+            dist/${{ steps.pkg.outputs.file }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  sbom:
+    name: SBOM
+    needs: verify-tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify-tag.outputs.sha }}
+          persist-credentials: false
+      - name: Generate CycloneDX SBOM
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          cargo install cargo-cyclonedx --version 0.5.10 --locked
+          cargo cyclonedx --manifest-path crates/jsintel-cli/Cargo.toml --format json \
+            --describe binaries --target all --no-build-deps --spec-version 1.5
+          mkdir -p dist
+          mv crates/jsintel-cli/jsintel_bin.cdx.json "dist/jsintel-${TAG}.cdx.json"
+          python3 - "dist/jsintel-${TAG}.cdx.json" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert d["bomFormat"] == "CycloneDX"
+          assert d["metadata"]["component"]["name"] == "jsintel"
+          print("SBOM components:", len(d.get("components", [])))
+          assert len(d.get("components", [])) > 100
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: dist/*.cdx.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish pre-release
+    needs: [verify-tag, build, sbom]
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Collect and verify checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.cdx.json' \) -exec cp {} release/ \;
+          (cd artifacts && find . -name '*.sha256' -exec cat {} \; ) > per-target.sha256
+          cd release
+          sha256sum -c ../per-target.sha256
+          sha256sum *.tar.gz *.zip *.cdx.json > SHA256SUMS
+          cat SHA256SUMS
+          [ "$(ls *.tar.gz *.zip | wc -l)" -eq 6 ]
+      - name: Refuse to overwrite an existing release
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::a release for $TAG already exists; not overwriting it"; exit 1
+          fi
+      - name: Create pre-release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          Pre-release binaries of JSIntel built from tag \`$TAG\` (commit \`${{ needs.verify-tag.outputs.sha }}\`). The source and the tag are unchanged.
+
+          | Platform | Archive |
+          |---|---|
+          | Linux x86_64 (glibc 2.35+) | \`jsintel-$TAG-x86_64-unknown-linux-gnu.tar.gz\` |
+          | Linux ARM64 (glibc 2.35+) | \`jsintel-$TAG-aarch64-unknown-linux-gnu.tar.gz\` |
+          | macOS Intel | \`jsintel-$TAG-x86_64-apple-darwin.tar.gz\` |
+          | macOS Apple silicon | \`jsintel-$TAG-aarch64-apple-darwin.tar.gz\` |
+          | Windows x86_64 | \`jsintel-$TAG-x86_64-pc-windows-msvc.zip\` |
+          | Windows ARM64 | \`jsintel-$TAG-aarch64-pc-windows-msvc.zip\` |
+
+          Each binary was built natively on its platform with Rust $RUST_TOOLCHAIN, passed the full test suite and CLI smoke tests on that platform before packaging. Each archive contains the binary, LICENSE.md, NOTICE, README.md, RESPONSIBLE-USE.md, CHANGELOG.md and USAGE.txt.
+
+          - \`SHA256SUMS\`: checksums of every file in this release (\`sha256sum -c SHA256SUMS\`).
+          - \`jsintel-$TAG.cdx.json\`: software bill of materials (CycloneDX 1.5, all Rust dependencies).
+
+          The binaries are not code-signed: macOS may require removing the quarantine attribute (\`xattr -d com.apple.quarantine jsintel\`) and Windows SmartScreen may warn on first run.
+
+          Licence: PolyForm Noncommercial 1.0.0. Known issues: see the README. Use only on targets you are authorised to test.
+          EOF
+          gh release create "$TAG" --verify-tag --prerelease \
+            --title "JSIntel $TAG" --notes-file notes.md \
+            release/*.tar.gz release/*.zip release/*.cdx.json release/SHA256SUMS
+          gh release view "$TAG" --json isPrerelease,tagName,assets --jq '{tagName, isPrerelease, assets: [.assets[].name]}'
