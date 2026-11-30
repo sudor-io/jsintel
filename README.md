@@ -106,11 +106,56 @@ minification removed.
 | `--include-vendor` | | Also analyse node_modules sources from maps |
 | `--osv` | off | Look library versions up in [OSV](https://osv.dev) (sends package names and versions to api.osv.dev) |
 | `--osv-db PATH` | | Offline advisory lookup in an OSV export on disk (nothing is sent anywhere) |
-| `--lib-db PATH` | | Offline library release database built with `tools/libfp/releases.py` (see Known issues) |
+| `--lib-db PATH` | | Offline library release database built with `tools/libfp/releases.py`: one more piece of version evidence; it never overrides a version the file states |
 
 Webpack chunks often call code from other chunks (`n(1).client.get(…)`). Each chunk's
 module exports are collected during the crawl, and chunks that use modules from
 elsewhere are analysed again at the end with those exports, so those calls resolve too.
+
+## Inputs, limits and exit codes
+
+Files and stdin of any extension are analysed; directories are walked for `.js`, `.mjs`,
+`.cjs` and `.jsx` files.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--max-file-size SIZE` | `20MiB` (20 971 520 bytes) | Skip larger inputs (raw and decoded size). Units `B`, `KB`/`MB`/`GB` (10³, 10⁶, 10⁹), `KiB`/`MiB`/`GiB` (2¹⁰, 2²⁰, 2³⁰). At most `128MiB`. Also caps crawl responses after decompression. |
+| `--max-nesting-depth N` | 10 000 | Skip inputs nested deeper (brackets outside strings and comments, template expressions included). At most 100 000. |
+| `--encoding` | `auto` | `auto`, `utf-8`, `utf-16le`, `utf-16be`. Auto: UTF-8 (with or without BOM), UTF-16 with a BOM, BOM-less UTF-16 by its byte pattern. |
+| `--language` | `auto` | `auto`, `javascript`, `typescript`, `jsx`, `tsx`. Auto: by file name; HTML documents (by name or leading content) are analysed by their executable inline scripts; a JavaScript-named file with parse errors and TypeScript-only syntax is retried once as TypeScript. A chosen language is used as is. |
+
+**Limits.** Peak memory measured at about 50 bytes per input byte (1.1 GB for a 20 MB bundle,
+4.8 GB for 100 MB), which is why the size limit has a ceiling. The nesting ceiling is half
+of the depth at which every construct tested still analysed safely (200 000 levels); deeper
+input could overflow the stack, which aborts the process instead of failing cleanly.
+
+**Status.** Every JSON report has an `input` object: `status` (`complete`, `partial`,
+`skipped`, `failed`), `encoding`, `language`, the limits, the measured nesting and
+`diagnostics` (`size-limit`, `nesting-limit`, `lossy-decoding`, `encoding-guessed`,
+`html-content`, `language-fallback`, `nul-recovered`, `parse-errors`, `read-error`). `partial`
+means findings are usable but something may be missing (parse errors, undecodable bytes, a
+stray NUL replaced by a space to parse). Columns are UTF-8 byte offsets in the decoded text;
+for UTF-16 input line numbers match the file, columns do not.
+
+**Exit codes.** `0` every input complete (or no changes in diff mode), `1` failure (for
+example the only input could not be read), `2` invalid invocation, `3` changes in diff mode,
+`4` partial: some input was skipped, failed or only partially analysed. 1, 2 and 4 take
+precedence over 3.
+
+## Library versions
+
+Each detector (banner comment, AST version constant, three.js revision, version phrase,
+learned version assignment, nearest version literal, optional release database) reports
+what it sees; the same version literal seen by several detectors counts once. The default
+`--lib-version-policy conservative` takes library-specific explicit evidence first and never
+lets weaker evidence (or the release database) override it. Disagreement is reported as
+`version_status: conflict` and a release-database tie as `ambiguous`, both with
+`version: "unknown"` and `version_candidates`. Advisories are given only for exact versions;
+`possible_advisories` lists what would apply to each candidate. Every observation is kept
+in `version_evidence`.
+
+`majority` and `weighted` (with a versioned `--lib-weights` file) are experimental and not
+calibrated: their `support_permille` is normalized evidence support, not a probability.
 
 ## Monitor for changes
 
@@ -177,18 +222,23 @@ inputs (results and full method will be published with the accompanying paper):
 
 No comparison with commercial tools was made.
 
-## Known issues (v0.1.0)
+## Known issues
 
-- `--lib-db` can replace a version stated in the file with a wrong database match on real,
-  re-bundled builds. Without `--lib-db` the version shown is the one the file states.
 - Library identity can be wrong in large bundles for a few libraries with generic markers
-  (d3, tippy.js, zepto, jszip); treat those as hints.
+  (d3, tippy.js, zepto, jszip); treat those as hints. Version fusion cannot repair a wrong
+  identity.
+- A release-database fit that is unique but has foreign strings is still taken as the
+  version when nothing in the file states one; versions written in template literals
+  (`` `19.2.7` ``) are not read. Thresholds await calibration.
 - No rule for hard-coded password literals (`password: "…"`); only credential formats and
   credential-named keys are detected.
-- Files over 20 MB and nesting deeper than 10,000 levels are skipped (reported in `skipped`).
-- UTF-16 files, HTML saved with a `.js` extension and TypeScript syntax in `.js` files are not
-  analysed.
-- A missing input path prints an error but exits with code 0.
+- Very long member chains (`a.b.b.b…`, tens of thousands of links) make the DOM-flow
+  analysis slow (minutes for 20 000 links); they are not limited by the nesting guard.
+- Inputs above `--max-file-size` (at most 128 MiB) and nesting above 100 000 are skipped.
+
+In v0.1.0-alpha (fixed on `main`): `--lib-db` could replace a version stated in the file;
+UTF-16, HTML-as-`.js`, TypeScript in `.js` and NUL characters were not handled; a missing
+input path exited with 0.
 
 ## Layout
 
