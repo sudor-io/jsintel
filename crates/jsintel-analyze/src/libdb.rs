@@ -48,8 +48,9 @@ pub struct LibDb {
     index: HashMap<String, usize>,
     /// code-segment hash (first 6 bytes of SHA-256) → id
     segments: HashMap<u64, usize>,
-    /// id → (library index, release ranges)
-    owner: Vec<(usize, Vec<(u32, u32)>)>,
+    /// id → (library index, release ranges as stored, parsed when the literal is found: a file
+    /// matches a few hundred of the database's literals, the load would otherwise parse all)
+    owner: Vec<(usize, Box<str>)>,
     /// version-feature hash → (library index, release ranges)
     vfeatures: HashMap<u64, (usize, Vec<(u32, u32)>)>,
 }
@@ -105,7 +106,7 @@ impl LibDb {
                     Some(h) => segments.insert(h, owner.len()),
                     None => index.insert(lit, owner.len()),
                 };
-                owner.push((i, parse_ranges(&r)));
+                owner.push((i, r.into_boxed_str()));
             }
             for (h, r) in l.vfeatures {
                 if let Ok(h) = u64::from_str_radix(&h, 16) {
@@ -147,7 +148,7 @@ impl LibDb {
             let (name, lib) = &self.libs[li];
             let mut hits = vec![0u32; lib.releases.len()];
             for &id in &ids {
-                for &(a, b) in &self.owner[id].1 {
+                for (a, b) in parse_ranges(&self.owner[id].1) {
                     for h in hits.iter_mut().take(b as usize + 1).skip(a as usize) {
                         *h += 1;
                     }

@@ -50,12 +50,14 @@ pub fn parse_document(text: &str) -> Vec<(String, Option<String>, Vec<String>)> 
 pub struct GraphqlVisitor<'s> {
     lines: &'s LineIndex,
     seen: BTreeSet<(String, Option<String>, Option<String>)>,
+    /// Persisted-query hashes already reported (with their request's name, when known).
+    hashes: BTreeSet<String>,
     pub out: Vec<GraphqlOp>,
 }
 
 impl<'s> GraphqlVisitor<'s> {
     pub fn new(lines: &'s LineIndex) -> Self {
-        GraphqlVisitor { lines, seen: BTreeSet::new(), out: Vec::new() }
+        GraphqlVisitor { lines, seen: BTreeSet::new(), hashes: BTreeSet::new(), out: Vec::new() }
     }
 
     fn push(&mut self, op: GraphqlOp) {
@@ -151,18 +153,47 @@ impl<'a> Visit<'a> for GraphqlVisitor<'_> {
             }
             self.push(GraphqlOp { operation, name, variables, hash: None, document: None, location: self.lines.locate(it.span.start) });
         }
-        if let Some(hash) = find("sha256Hash").and_then(|v| match unwrap(v) {
-            Expression::StringLiteral(s) if HEX64.is_match(&s.value) => Some(s.value.to_string()),
-            _ => None,
-        }) {
+        // A persisted-query request body names the operation and its variables next to the
+        // hash: `{operationName, variables: {…}, extensions: {persistedQuery: {sha256Hash}}}`.
+        // Read them from the enclosing request object; the inner `{version, sha256Hash}`
+        // object then adds nothing (it is visited after this one).
+        let request_hash = find("extensions")
+            .and_then(|x| object_prop(x, "persistedQuery"))
+            .or_else(|| find("persistedQuery"))
+            .and_then(|p| str_prop(p, "sha256Hash"))
+            .filter(|h| HEX64.is_match(h));
+        if let Some(hash) = request_hash.filter(|h| !self.hashes.contains(*h)) {
+            let name = find("operationName").and_then(|v| match unwrap(v) {
+                Expression::StringLiteral(s) => Some(s.value.to_string()),
+                _ => None,
+            });
+            let variables = find("variables").map(crate::bindings::object_keys).unwrap_or_default();
+            self.hashes.insert(hash.to_string());
             self.push(GraphqlOp {
                 operation: "persisted".into(),
-                name: None,
-                variables: vec![],
-                hash: Some(hash),
+                name,
+                variables,
+                hash: Some(hash.to_string()),
                 document: None,
                 location: self.lines.locate(it.span.start),
             });
+        } else if request_hash.is_some() {
+            // `{persistedQuery: {…}}` inside a request already reported
+        } else if let Some(hash) = find("sha256Hash").and_then(|v| match unwrap(v) {
+            Expression::StringLiteral(s) if HEX64.is_match(&s.value) => Some(s.value.to_string()),
+            _ => None,
+        }) {
+            if !self.hashes.contains(&hash) {
+                self.hashes.insert(hash.clone());
+                self.push(GraphqlOp {
+                    operation: "persisted".into(),
+                    name: None,
+                    variables: vec![],
+                    hash: Some(hash),
+                    document: None,
+                    location: self.lines.locate(it.span.start),
+                });
+            }
         }
         walk::walk_object_expression(self, it);
     }

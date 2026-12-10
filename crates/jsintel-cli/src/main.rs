@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
-use jsintel_analyze::{ModuleTable, Options, RECOMMENDED_STACK, analyze_linked};
-use jsintel_core::{Confidence, DomFlow, Endpoint, GraphqlOp, Library, Report};
+use jsintel_analyze::{EncodingChoice, LanguageChoice, MAX_SAFE_NESTING, ModuleTable, Options, RECOMMENDED_STACK};
+use jsintel_core::{AnalysisStatus, Confidence, Diagnostic, DomFlow, Endpoint, GraphqlOp, InputInfo, Library, Report};
 use jsintel_fetch::{CrawlConfig, CrawlStats, crawl, osv};
 use rayon::prelude::*;
 use style::paint;
@@ -42,6 +42,64 @@ impl ColorWhen {
 }
 
 #[derive(Copy, Clone, ValueEnum)]
+enum EncodingArg {
+    /// UTF-8 (BOM optional) or UTF-16 with a BOM; BOM-less UTF-16 by its byte pattern.
+    Auto,
+    #[value(name = "utf-8")]
+    Utf8,
+    #[value(name = "utf-16le")]
+    Utf16le,
+    #[value(name = "utf-16be")]
+    Utf16be,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum LanguageArg {
+    /// From the file name and content: HTML documents, TypeScript retry on parse errors.
+    Auto,
+    Javascript,
+    Typescript,
+    Jsx,
+    Tsx,
+}
+
+/// Highest `--max-file-size`. Peak memory measured at about 50 bytes per input byte (1.1 GB
+/// for a 20 MB bundle, 4.8 GB for 100 MB; README "Limits"), so 128 MiB needs about 6.5 GB.
+const MAX_FILE_SIZE_CAP: u64 = 128 << 20;
+
+fn file_size_arg(s: &str) -> Result<u64, String> {
+    let v = jsintel_analyze::parse_size(s)?;
+    if v > MAX_FILE_SIZE_CAP {
+        return Err(format!("{v} bytes is above the supported maximum of {MAX_FILE_SIZE_CAP} bytes (128 MiB; peak memory is about 50 bytes per input byte)"));
+    }
+    Ok(v)
+}
+
+fn nesting_arg(s: &str) -> Result<u64, String> {
+    let v: u64 = s.trim().parse().map_err(|_| format!("'{s}' is not a positive whole number"))?;
+    if v == 0 {
+        return Err("the nesting limit must be at least 1".into());
+    }
+    if v > MAX_SAFE_NESTING as u64 {
+        return Err(format!(
+            "{v} is above {MAX_SAFE_NESTING}, the deepest nesting verified safe for the parser (deeper input can overflow the stack and abort the process)"
+        ));
+    }
+    Ok(v)
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum LibPolicyArg {
+    /// Library-specific explicit evidence first; weaker evidence never overrides it;
+    /// disagreement and database ties give no version (default).
+    Conservative,
+    /// Experimental: one vote per independent evidence group.
+    Majority,
+    /// Experimental: reliability-weighted evidence; needs --lib-weights.
+    Weighted,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
 enum MinConf {
     Low,
     Medium,
@@ -70,6 +128,26 @@ struct Cli {
     /// Print secret values in full (redacted by default).
     #[arg(long)]
     show_secrets: bool,
+    /// Skip inputs larger than this (raw or decoded). Units: B, KB, MB, GB (10³…) or KiB,
+    /// MiB, GiB (2¹⁰…); default 20MiB = 20971520 bytes; at most 128MiB. Peak memory is
+    /// about 50 bytes per input byte.
+    #[arg(long, value_name = "SIZE", value_parser = file_size_arg, default_value = "20MiB")]
+    max_file_size: u64,
+    /// Skip inputs whose bracket nesting is deeper than this (default 10000; at most
+    /// 100000, half of the deepest nesting verified safe).
+    #[arg(long, value_name = "N", value_parser = nesting_arg, default_value_t = jsintel_analyze::DEFAULT_MAX_NESTING as u64)]
+    max_nesting_depth: u64,
+    /// File extensions analysed when walking a directory, comma-separated (files named
+    /// explicitly are always analysed). Default: js,mjs,cjs,jsx,ts,tsx,mts,cts,vue,svelte,html,htm
+    /// (`.d.ts` declarations are skipped).
+    #[arg(long, value_name = "LIST")]
+    ext: Option<String>,
+    /// Input encoding.
+    #[arg(long, value_enum, default_value_t = EncodingArg::Auto)]
+    encoding: EncodingArg,
+    /// Parse mode. A chosen mode is used as is, without fallbacks.
+    #[arg(long, value_enum, default_value_t = LanguageArg::Auto)]
+    language: LanguageArg,
     /// Coloured text output.
     #[arg(long, value_enum, default_value_t = ColorWhen::Auto, value_name = "WHEN")]
     color: ColorWhen,
@@ -87,10 +165,19 @@ struct Cli {
     /// records, e.g. osv.dev's npm export unzipped, or one JSON file). Nothing is sent anywhere.
     #[arg(long, value_name = "PATH")]
     osv_db: Option<PathBuf>,
-    /// Read library versions from an offline release database (built by
-    /// tools/libfp/releases.py): the release whose strings fit the file best.
+    /// Read library versions from an offline release database: a version database built by
+    /// tools/libfp/versions_db.py (function and string features of every release; the releases
+    /// that fit the file best, ties kept), or the older string database of tools/libfp/releases.py.
+    /// Default: the JSINTEL_LIB_DB environment variable, if set.
     #[arg(long, value_name = "PATH")]
     lib_db: Option<PathBuf>,
+    /// How library versions are decided from their evidence. The experimental policies are
+    /// not calibrated; their support values are not probabilities.
+    #[arg(long, value_enum, default_value_t = LibPolicyArg::Conservative)]
+    lib_version_policy: LibPolicyArg,
+    /// Versioned weights file for --lib-version-policy weighted (schema jsintel-lib-weights/1).
+    #[arg(long, value_name = "FILE")]
+    lib_weights: Option<PathBuf>,
 
     /// Crawl: maximum HTTP requests in total.
     #[arg(long, default_value_t = 1000)]
@@ -128,12 +215,26 @@ struct Cli {
     /// Crawl: don't try <script>.map when a script names no source map.
     #[arg(long)]
     no_guess_maps: bool,
-    /// Crawl: also analyse node_modules sources recovered from source maps.
+    /// Also analyse node_modules sources recovered from source maps (crawl and local maps).
     #[arg(long)]
     include_vendor: bool,
+    /// Local files: don't read source maps (the `.map` a file references or that sits next to
+    /// it as `<file>.map`, or an inline map). Maps name the bundled npm packages and recover the
+    /// application's original sources.
+    #[arg(long)]
+    no_sourcemaps: bool,
 }
 
-const EXTS: &[&str] = &["js", "mjs", "cjs", "jsx"];
+/// Extensions picked up when walking a directory: every input type the analyser parses
+/// (JavaScript, TypeScript, Vue/Svelte components, HTML pages with inline scripts).
+/// `--ext` replaces the list (`--ext js,mjs,cjs,jsx` restores the 0.1 behaviour).
+const EXTS: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts", "vue", "svelte", "html", "htm"];
+
+/// Type declarations (`x.d.ts`) hold no runtime code: skipped when walking directories.
+fn is_declaration_file(p: &Path) -> bool {
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+    [".d.ts", ".d.mts", ".d.cts"].iter().any(|s| name.ends_with(s))
+}
 
 /// Source bytes that may be analysed alongside the largest file.
 const MIN_BUDGET: u64 = 4 << 20;
@@ -174,7 +275,70 @@ impl Drop for Held<'_> {
     }
 }
 
-fn collect(paths: &[PathBuf]) -> Vec<PathBuf> {
+fn is_map_file(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("map"))
+}
+
+/// A source map's packages join `report`'s libraries; its original sources (application code,
+/// and vendor code with `--include-vendor`) are analysed as `<map>!<path>`.
+fn read_map(map_name: &str, json: &str, report: &mut Report, opts: &Options, include_vendor: bool) -> Vec<Report> {
+    let t = json.trim_start();
+    // an XSSI guard line (`)]}'`) may precede the JSON
+    let json = if t.starts_with(")]}") { t.split_once('\n').map_or("", |x| x.1) } else { t };
+    jsintel_analyze::merge_libraries(&mut report.libraries, jsintel_analyze::sourcemap_libraries(json, opts));
+    let Ok(sources) = jsintel_analyze::extract::sourcemap_sources(json, include_vendor) else { return vec![] };
+    sources
+        .into_iter()
+        .map(|s| {
+            let mut r = jsintel_analyze::analyze(&format!("{map_name}!{}", s.path), &s.content, opts);
+            r.discovered_from = Some(map_name.to_string());
+            // original sources import modules by bundler path, not by URL
+            r.scripts.clear();
+            r
+        })
+        .collect()
+}
+
+/// The source maps of a local file: an inline map, the `.map` it references (a relative or
+/// `file:` path; no network), or `<file>.map` next to it when it references none.
+fn local_maps(file: &Path, report: &mut Report, text: &str, opts: &Options, include_vendor: bool) -> Vec<Report> {
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let mut maps: Vec<(String, String)> = Vec::new();
+    let read = |p: &Path| -> Option<String> {
+        let meta = std::fs::metadata(p).ok()?;
+        (meta.is_file() && meta.len() <= opts.max_bytes as u64).then(|| std::fs::read(p).ok()).flatten().map(|b| String::from_utf8_lossy(&b).into_owned())
+    };
+    for m in report.sourcemaps.clone() {
+        if m.starts_with("inline") {
+            if let Some(json) = jsintel_analyze::extract::inline_sourcemap(text) {
+                maps.push((format!("{}!inline-map", file.display()), json));
+            }
+        } else if !m.contains("://") || m.starts_with("file://") {
+            let rel = m.trim_start_matches("file://").split(['?', '#']).next().unwrap_or("");
+            let p = dir.join(rel);
+            if let Some(json) = read(&p) {
+                maps.push((p.display().to_string(), json));
+            }
+        }
+    }
+    if report.sourcemaps.is_empty() {
+        let mut guess = file.as_os_str().to_owned();
+        guess.push(".map");
+        let p = PathBuf::from(guess);
+        if let Some(json) = read(&p) {
+            maps.push((p.display().to_string(), json));
+        }
+    }
+    let mut out = Vec::new();
+    for (name, json) in maps {
+        out.extend(read_map(&name, &json, report, opts, include_vendor));
+    }
+    out
+}
+
+/// Files given explicitly are always analysed; directories are walked for `exts`
+/// (compared case-insensitively).
+fn collect(paths: &[PathBuf], exts: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for p in paths {
         if p.is_dir() {
@@ -184,13 +348,66 @@ fn collect(paths: &[PathBuf]) -> Vec<PathBuf> {
                     .filter_map(Result::ok)
                     .filter(|e| e.file_type().is_file())
                     .map(|e| e.into_path())
-                    .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTS.contains(&e))),
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| exts.iter().any(|x| x.eq_ignore_ascii_case(e)))
+                            && !is_declaration_file(p)
+                    }),
             );
         } else {
             out.push(p.clone());
         }
     }
     out
+}
+
+/// `--ext js,ts` → `["js", "ts"]` (leading dots and blanks ignored).
+fn ext_list(arg: &Option<String>) -> Vec<String> {
+    match arg {
+        None => EXTS.iter().map(|e| e.to_string()).collect(),
+        Some(s) => s
+            .split(',')
+            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect(),
+    }
+}
+
+/// An input read with a size limit.
+enum Input {
+    Bytes(Vec<u8>),
+    /// Over the limit: not kept in memory; size and SHA-256 from a streaming pass.
+    Oversized(u64, String),
+}
+
+/// Read at most `max` bytes into memory. A larger input (including one that grows while it
+/// is read) is streamed through SHA-256 instead, so its report still identifies it.
+fn read_bounded(p: &Path, max: u64) -> io::Result<Input> {
+    use sha2::{Digest, Sha256};
+    let mut r: Box<dyn Read> =
+        if p == Path::new("-") { Box::new(io::stdin().lock()) } else { Box::new(std::fs::File::open(p)?) };
+    let mut buf = Vec::new();
+    // `take(max + 1)`: one byte more than allowed tells "exactly at the limit" from "over".
+    (&mut r).take(max.saturating_add(1)).read_to_end(&mut buf)?;
+    if buf.len() as u64 <= max {
+        return Ok(Input::Bytes(buf));
+    }
+    let mut h = Sha256::new();
+    h.update(&buf);
+    let mut total = buf.len() as u64;
+    drop(buf);
+    let mut chunk = vec![0u8; 1 << 16];
+    loop {
+        let n = r.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&chunk[..n]);
+        total += n as u64;
+    }
+    let sha: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(Input::Oversized(total, sha))
 }
 
 fn read(p: &Path) -> io::Result<String> {
@@ -276,6 +493,23 @@ fn write_flow(w: &mut impl Write, f: &DomFlow, at: &str) -> io::Result<()> {
 }
 
 fn write_library(w: &mut impl Write, l: &Library) -> io::Result<()> {
+    if !l.version_is_exact() && !l.version_candidates.is_empty() {
+        let cands: Vec<&str> = l.version_candidates.iter().map(|c| c.version.as_str()).collect();
+        let status = l.version_status.as_deref().unwrap_or("unknown");
+        writeln!(
+            w,
+            "  {} {} {} {} — {status}: {}",
+            paint(style::LIBRARY, "[library]"),
+            paint(style::BOLD, &l.name),
+            l.version,
+            paint(style::DIM, format!("({})", l.evidence)),
+            cands.join(", ")
+        )?;
+        for a in &l.possible_advisories {
+            writeln!(w, "      {}", paint(style::DIM, format!("possible: {a}")))?;
+        }
+        return Ok(());
+    }
     write!(w, "  {} {} {} {}", paint(style::LIBRARY, "[library]"), paint(style::BOLD, &l.name), l.version, paint(style::DIM, format!("({})", l.evidence)))?;
     if l.advisories.is_empty() {
         if l.advisories_from.starts_with("osv") {
@@ -287,6 +521,23 @@ fn write_library(w: &mut impl Write, l: &Library) -> io::Result<()> {
     writeln!(w, " — {} ({}):", paint(style::ADVISORY, n), l.advisories_from)?;
     for a in &l.advisories {
         writeln!(w, "      {}", paint(style::ADVISORY, a))?;
+    }
+    Ok(())
+}
+
+/// Packages a library includes (its bundled dependencies), indented under it.
+fn write_included(w: &mut impl Write, l: &Library, depth: usize) -> io::Result<()> {
+    for i in &l.includes {
+        write!(w, "{}", "  ".repeat(depth))?;
+        write!(w, "  {} {} {}", paint(style::DIM, "[includes]"), paint(style::BOLD, &i.name), i.version)?;
+        if !i.advisories.is_empty() {
+            write!(w, " — {}", paint(style::ADVISORY, format!("{} advisor{}", i.advisories.len(), if i.advisories.len() == 1 { "y" } else { "ies" })))?;
+        }
+        writeln!(w)?;
+        for a in &i.advisories {
+            writeln!(w, "{}      {}", "  ".repeat(depth), paint(style::ADVISORY, a))?;
+        }
+        write_included(w, i, depth + 1)?;
     }
     Ok(())
 }
@@ -306,6 +557,16 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
     if let Some(why) = &r.skipped {
         writeln!(w, "  {} {why}", paint(style::SKIPPED, "[skipped]"))?;
     }
+    if let Some(i) = &r.input {
+        let label = match i.status {
+            AnalysisStatus::Failed => "[failed]",
+            AnalysisStatus::Partial => "[partial]",
+            _ => "[input]",
+        };
+        for d in i.diagnostics.iter().filter(|d| d.code != "size-limit" && d.code != "nesting-limit") {
+            writeln!(w, "  {} {}", paint(style::SKIPPED, label), d.message)?;
+        }
+    }
     for e in &r.endpoints {
         write_endpoint(w, e, &format!(" @{}:{}", e.location.line, e.location.column))?;
     }
@@ -314,6 +575,7 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
             jsintel_core::SecretClass::Sensitive => "sensitive",
             jsintel_core::SecretClass::Public => "public",
             jsintel_core::SecretClass::Unknown => "unknown",
+            jsintel_core::SecretClass::Example => "example",
         };
         let st = style::secret(s.class);
         write!(
@@ -341,6 +603,7 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
     }
     for l in &r.libraries {
         write_library(w, l)?;
+        write_included(w, l, 1)?;
     }
     if !r.scripts.is_empty() {
         let mut by: BTreeMap<String, usize> = BTreeMap::new();
@@ -510,17 +773,63 @@ fn main() {
 }
 
 fn run(cli: Cli) -> i32 {
-    let lib_db = match &cli.lib_db {
-        Some(p) => match jsintel_analyze::libdb::LibDb::load(p) {
-            Ok(d) => Some(std::sync::Arc::new(d)),
-            Err(e) => {
-                eprintln!("jsintel: {e}");
-                return 2;
+    let lib_db_path = cli.lib_db.clone().or_else(|| std::env::var_os("JSINTEL_LIB_DB").filter(|v| !v.is_empty()).map(PathBuf::from));
+    let (mut lib_db, mut version_db) = (None, None);
+    if let Some(p) = &lib_db_path {
+        let mut head = [0u8; 8];
+        let is_vdb = std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && jsintel_analyze::vdb::is_version_db(&head);
+        let loaded = if is_vdb {
+            jsintel_analyze::vdb::VersionDb::open(p).map(|d| version_db = Some(std::sync::Arc::new(d)))
+        } else {
+            jsintel_analyze::libdb::LibDb::load(p).map(|d| lib_db = Some(std::sync::Arc::new(d)))
+        };
+        if let Err(e) = loaded {
+            eprintln!("jsintel: {e}");
+            return 2;
+        }
+    }
+    let lib_policy = match (cli.lib_version_policy, &cli.lib_weights) {
+        (LibPolicyArg::Conservative, None) => jsintel_analyze::fusion::Policy::Conservative,
+        (LibPolicyArg::Majority, None) => jsintel_analyze::fusion::Policy::Majority,
+        (LibPolicyArg::Weighted, Some(p)) => {
+            match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| jsintel_analyze::fusion::Weights::from_json(&t)) {
+                Ok(w) => jsintel_analyze::fusion::Policy::Weighted(std::sync::Arc::new(w)),
+                Err(e) => {
+                    eprintln!("jsintel: --lib-weights {}: {e}", p.display());
+                    return 2;
+                }
             }
-        },
-        None => None,
+        }
+        (LibPolicyArg::Weighted, None) => {
+            eprintln!("jsintel: --lib-version-policy weighted needs --lib-weights FILE (no calibrated weights ship with jsintel)");
+            return 2;
+        }
+        (_, Some(_)) => {
+            eprintln!("jsintel: --lib-weights applies only to --lib-version-policy weighted");
+            return 2;
+        }
     };
-    let opts = Options { show_secrets: cli.show_secrets, lib_db, ..Default::default() };
+    let opts = Options {
+        show_secrets: cli.show_secrets,
+        lib_db,
+        version_db,
+        lib_policy,
+        max_bytes: usize::try_from(cli.max_file_size).unwrap_or(usize::MAX),
+        max_nesting: cli.max_nesting_depth as usize,
+        encoding: match cli.encoding {
+            EncodingArg::Auto => EncodingChoice::Auto,
+            EncodingArg::Utf8 => EncodingChoice::Utf8,
+            EncodingArg::Utf16le => EncodingChoice::Utf16Le,
+            EncodingArg::Utf16be => EncodingChoice::Utf16Be,
+        },
+        language: match cli.language {
+            LanguageArg::Auto => LanguageChoice::Auto,
+            LanguageArg::Javascript => LanguageChoice::Javascript,
+            LanguageArg::Typescript => LanguageChoice::Typescript,
+            LanguageArg::Jsx => LanguageChoice::Jsx,
+            LanguageArg::Tsx => LanguageChoice::Tsx,
+        },
+    };
     let min = match cli.min_confidence {
         MinConf::Low => Confidence::Low,
         MinConf::Medium => Confidence::Medium,
@@ -575,7 +884,12 @@ fn run(cli: Cli) -> i32 {
     // Local files, largest first (long files start early, so the run does not end on one
     // straggler). Analysis memory grows with file size (the syntax tree), so the bytes
     // being analysed at once are capped at the largest file plus MIN_BUDGET.
-    let mut files: Vec<(PathBuf, u64)> = collect(&paths.iter().map(PathBuf::from).collect::<Vec<_>>())
+    let exts = ext_list(&cli.ext);
+    if exts.is_empty() {
+        eprintln!("jsintel: --ext needs at least one extension");
+        return 2;
+    }
+    let mut files: Vec<(PathBuf, u64)> = collect(&paths.iter().map(PathBuf::from).collect::<Vec<_>>(), &exts)
         .into_iter()
         .map(|p| {
             let n = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
@@ -583,23 +897,39 @@ fn run(cli: Cli) -> i32 {
         })
         .collect();
     files.sort_by(|a, b| b.1.cmp(&a.1));
-    let budget = ByteBudget::new(files.first().map_or(0, |f| f.1) + MIN_BUDGET);
+    // Concurrent analyses share one byte budget: a file over the default size (allowed by
+    // --max-file-size) runs with fewer others, not alongside them.
+    let budget = ByteBudget::new(files.first().map_or(0, |f| f.1.min(opts.max_bytes as u64)) + MIN_BUDGET);
     let none = ModuleTable::default();
     let analysed: Vec<_> = files
         .par_iter()
         // One file per task: with the list sorted by size, rayon's default halving would
         // hand whole runs of big files to one thread.
         .with_max_len(1)
-        .filter_map(|(p, size)| match read(p) {
-            Ok(src) => {
-                let _held = budget.acquire(*size);
-                let a = analyze_linked(&p.display().to_string(), &src, &opts, &none);
-                let keep = !a.needs.is_empty();
-                Some((a, keep.then_some(src)))
-            }
-            Err(e) => {
-                eprintln!("jsintel: {}: {e}", p.display());
-                None
+        .map(|(p, size)| {
+            let name = p.display().to_string();
+            match read_bounded(p, opts.max_bytes as u64) {
+                Ok(Input::Bytes(bytes)) if !cli.no_sourcemaps && is_map_file(p) => {
+                    // A source map given by name: the packages it names and its original sources.
+                    let (mut a, _) = jsintel_analyze::analyze_bytes(&name, b"", &opts, &none);
+                    a.report.sha256 = jsintel_analyze::sha256_hex(&bytes);
+                    a.report.bytes = bytes.len();
+                    let json = String::from_utf8_lossy(&bytes).into_owned();
+                    let extra = read_map(&name, &json, &mut a.report, &opts, cli.include_vendor);
+                    Ok((a, None, extra))
+                }
+                Ok(Input::Bytes(bytes)) => {
+                    let _held = budget.acquire(*size);
+                    let (mut a, text) = jsintel_analyze::analyze_bytes(&name, &bytes, &opts, &none);
+                    let extra = if cli.no_sourcemaps { vec![] } else { local_maps(p, &mut a.report, &text, &opts, cli.include_vendor) };
+                    let keep = !a.needs.is_empty();
+                    Ok((a, keep.then_some(text), extra))
+                }
+                Ok(Input::Oversized(n, sha)) => Err(Box::new(jsintel_analyze::oversized(&name, n, sha, &opts))),
+                Err(e) => {
+                    eprintln!("jsintel: {name}: {e}");
+                    Err(Box::new(failed(&name, &e.to_string(), &opts)))
+                }
             }
         })
         .collect();
@@ -607,9 +937,17 @@ fn run(cli: Cli) -> i32 {
     // again with those files' exports.
     let mut table = ModuleTable::default();
     let mut pending = Vec::new();
-    for (a, src) in analysed {
-        table.extend(a.exports);
-        pending.push((a.report, a.needs, a.prior, src));
+    let mut unread = Vec::new();
+    let mut from_maps = Vec::new();
+    for x in analysed {
+        match x {
+            Ok((a, src, extra)) => {
+                table.extend(a.exports);
+                pending.push((a.report, a.needs, a.prior, src));
+                from_maps.extend(extra);
+            }
+            Err(report) => unread.push(*report),
+        }
     }
     let mut reports: Vec<Report> = pending
         .into_par_iter()
@@ -623,6 +961,15 @@ fn run(cli: Cli) -> i32 {
     let routes: BTreeSet<String> = reports.iter().flat_map(|r| r.routes.iter().cloned()).collect();
     for r in &mut reports {
         jsintel_analyze::drop_client_routes(&mut r.endpoints, &routes);
+    }
+    reports.extend(from_maps);
+    reports.extend(unread);
+    let (total, failed_n) = (reports.len(), reports.iter().filter(|r| r.status() == AnalysisStatus::Failed).count());
+    let incomplete = reports.iter().filter(|r| r.status() != AnalysisStatus::Complete).count();
+    if total > 0 && failed_n == total && loaded.is_empty() {
+        code = worse(code, 1);
+    } else if incomplete > 0 {
+        code = worse(code, 4);
     }
     reports.extend(loaded);
     reports.sort_by(|a, b| a.file.cmp(&b.file));
@@ -680,7 +1027,7 @@ fn run(cli: Cli) -> i32 {
                 Ok(u) => seeds.push(u),
                 Err(e) => {
                     eprintln!("jsintel: {u}: {e}");
-                    code = 2;
+                    code = worse(code, 2);
                 }
             }
         }
@@ -718,12 +1065,17 @@ fn run(cli: Cli) -> i32 {
             include_vendor: cli.include_vendor,
             headers,
             analyze: opts.clone(),
+            max_bytes: opts.max_bytes,
             osv: cli.osv.then(|| osv::OSV_API.to_string()),
             ..Default::default()
         };
         let mut summary = Summary::default();
         let mut broken = false;
+        let mut crawl_incomplete = 0usize;
         let result = rt.block_on(crawl(seeds, cfg, |mut r| {
+            if r.status() != AnalysisStatus::Complete {
+                crawl_incomplete += 1;
+            }
             if broken {
                 return;
             }
@@ -743,12 +1095,14 @@ fn run(cli: Cli) -> i32 {
                 let _ = w.flush();
                 print_stats(&stats);
                 if stats.pages + stats.scripts == 0 {
-                    code = 1;
+                    code = worse(code, 1);
+                } else if crawl_incomplete > 0 {
+                    code = worse(code, 4);
                 }
             }
             Err(e) => {
                 eprintln!("jsintel: {e}");
-                code = 2;
+                code = worse(code, 2);
             }
         }
     }
@@ -761,10 +1115,38 @@ fn run(cli: Cli) -> i32 {
                 writeln!(w)
             }),
         };
+        // Changes are reported, but an incomplete or failed run takes precedence (4, 1, 2).
         if written.is_ok() && !items.is_empty() && code == 0 {
             code = 3;
         }
     }
     let _ = w.flush();
     code
+}
+
+/// Exit codes by precedence: 2 invalid invocation > 1 failure > 4 partial > 3 changes > 0.
+fn worse(a: i32, b: i32) -> i32 {
+    let rank = |c: i32| match c {
+        0 => 0,
+        3 => 1,
+        4 => 2,
+        1 => 3,
+        _ => 4,
+    };
+    if rank(b) > rank(a) { b } else { a }
+}
+
+/// A report for an input that could not be read.
+fn failed(file: &str, why: &str, opts: &Options) -> Report {
+    Report {
+        file: file.to_string(),
+        input: Some(InputInfo {
+            status: AnalysisStatus::Failed,
+            max_bytes: opts.max_bytes as u64,
+            max_nesting: opts.max_nesting as u64,
+            diagnostics: vec![Diagnostic { code: "read-error".into(), message: format!("could not read: {why}") }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }

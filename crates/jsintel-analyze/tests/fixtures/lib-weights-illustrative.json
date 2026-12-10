@@ -1,0 +1,19 @@
+{
+  "schema": "jsintel-lib-weights/1",
+  "id": "illustrative-JSINTEL-LIB-001-not-calibrated",
+  "calibrated": false,
+  "_comment": "Illustrative weights from decision record JSINTEL-LIB-001, for tests and experiments only. NOT calibrated, NOT a production default. Replace with weights fitted on a calibration split.",
+  "weights": {
+    "banner": 0.95,
+    "ast_constant": 0.95,
+    "revision_constant": 0.95,
+    "version_phrase": 0.75,
+    "version_assignment": 0.85,
+    "nearest_literal": 0.40,
+    "release_db": 0.70
+  },
+  "quality": { "verified": 1.0, "probable": 0.8, "weak": 0.5 },
+  "min_support": 0.6,
+  "min_margin": 0.2,
+  "min_score": 0.5
+}

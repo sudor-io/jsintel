@@ -75,6 +75,19 @@ totals line.
 ./target/release/jsintel -f jsonl -c medium dist/      # JSONL, medium+ confidence only
 ```
 
+Source maps next to local files are read: the `.map` a file references (a relative path or
+`file:`; nothing is fetched), an inline map, `<file>.map` when the file references none, or a
+`.map` given by name. The npm packages its paths name (`node_modules/<name>/…`) join the
+file's libraries, with exact versions from pnpm/Bun/Yarn store paths or an embedded
+`package.json`; the application's original sources are analysed as `<map>!<path>`
+(`--include-vendor` adds the vendor sources, `--no-sourcemaps` reads no map).
+
+Obfuscated files are decoded before analysis: javascript-obfuscator string arrays (base64 or
+RC4, rotated, behind aliases and wrapper functions; the rotation is verified with the
+obfuscator's own checksum, so a wrong decoding is never used) and Dean Edwards' packer
+(`eval(function(p,a,c,k,e,d){…})`). Findings come from the decoded text, locations from the
+original; the report's `input.diagnostics` says what was decoded (`deobfuscated`).
+
 ## Crawl a site (only targets you're authorised to test)
 
 ```bash
@@ -103,14 +116,78 @@ minification removed.
 | `--scope-file FILE` | | Program scope as JSON: `roots`, `include_exact/suffixes/globs`, `exclude_exact/suffixes/globs`, `require_include`; exclusions win, redirects included |
 | `-H "Name: value"` | | Extra request header (repeatable) |
 | `--no-guess-maps` | | Don't try `<script>.map` |
-| `--include-vendor` | | Also analyse node_modules sources from maps |
+| `--include-vendor` | | Also analyse node_modules sources from maps (crawl and local maps) |
 | `--osv` | off | Look library versions up in [OSV](https://osv.dev) (sends package names and versions to api.osv.dev) |
 | `--osv-db PATH` | | Offline advisory lookup in an OSV export on disk (nothing is sent anywhere) |
-| `--lib-db PATH` | | Offline library release database built with `tools/libfp/releases.py` (see Known issues) |
+| `--lib-db PATH` | `$JSINTEL_LIB_DB` | Offline version database: built with `tools/libfp/versions_db.py` (function and string features of every selected release; releases that fit equally stay candidates; a stated version the code contradicts becomes a conflict), or the older `tools/libfp/releases.py` JSON. It never silently replaces a version the file states |
 
 Webpack chunks often call code from other chunks (`n(1).client.get(…)`). Each chunk's
 module exports are collected during the crawl, and chunks that use modules from
 elsewhere are analysed again at the end with those exports, so those calls resolve too.
+
+## Inputs, limits and exit codes
+
+Files and stdin of any extension are analysed; directories are walked for `.js`, `.mjs`,
+`.cjs` and `.jsx` files.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--max-file-size SIZE` | `20MiB` (20 971 520 bytes) | Skip larger inputs (raw and decoded size). Units `B`, `KB`/`MB`/`GB` (10³, 10⁶, 10⁹), `KiB`/`MiB`/`GiB` (2¹⁰, 2²⁰, 2³⁰). At most `128MiB`. Also caps crawl responses after decompression. |
+| `--max-nesting-depth N` | 10 000 | Skip inputs nested deeper (brackets outside strings and comments, template expressions included). At most 100 000. |
+| `--encoding` | `auto` | `auto`, `utf-8`, `utf-16le`, `utf-16be`. Auto: UTF-8 (with or without BOM), UTF-16 with a BOM, BOM-less UTF-16 by its byte pattern. |
+| `--language` | `auto` | `auto`, `javascript`, `typescript`, `jsx`, `tsx`. Auto: by file name; HTML documents (by name or leading content) are analysed by their executable inline scripts; a JavaScript-named file with parse errors and TypeScript-only syntax is retried once as TypeScript. A chosen language is used as is. |
+
+**Limits.** Peak memory measured at about 50 bytes per input byte (1.1 GB for a 20 MB bundle,
+4.8 GB for 100 MB), which is why the size limit has a ceiling. The nesting ceiling is half
+of the depth at which every construct tested still analysed safely (200 000 levels); deeper
+input could overflow the stack, which aborts the process instead of failing cleanly.
+
+**Status.** Every JSON report has an `input` object: `status` (`complete`, `partial`,
+`skipped`, `failed`), `encoding`, `language`, the limits, the measured nesting and
+`diagnostics` (`size-limit`, `nesting-limit`, `lossy-decoding`, `encoding-guessed`,
+`html-content`, `language-fallback`, `nul-recovered`, `parse-errors`, `read-error`,
+`deobfuscated`). `partial`
+means findings are usable but something may be missing (parse errors, undecodable bytes, a
+stray NUL replaced by a space to parse). Columns are UTF-8 byte offsets in the decoded text;
+for UTF-16 input line numbers match the file, columns do not.
+
+**Exit codes.** `0` every input complete (or no changes in diff mode), `1` failure (for
+example the only input could not be read), `2` invalid invocation, `3` changes in diff mode,
+`4` partial: some input was skipped, failed or only partially analysed. 1, 2 and 4 take
+precedence over 3.
+
+## Library versions
+
+**Identity.** String fingerprints for 49 hand-picked libraries (`tools/libfp/build.py`) and
+for about 3 200 npm packages chosen by a fixed rule from public popularity data
+(`tools/libfp/coverage.py`, `popular.py`: jsDelivr's top 2 000; npm's high-impact packages
+that declare a browser build, or only a bundler `module` entry; and dependencies that many of
+them pull in); literals taken from the syntax tree of four releases' CDN file and bundle,
+unique as substrings across all packages' files, plus function fingerprints (the order of
+property operations per function) unique to a package. Banner comments name any package.
+
+**Relations.** A package found inside or next to a detected package that includes it — a
+dependency its releases declare (npm metadata), or code its own published builds carry
+(select2's AMD loader, Chart.js's colour package) — is reported under it, in `includes`, with
+its own version and advisories, not as a separate library. Packages released in lockstep with
+an umbrella (`@vue/runtime-core` with `vue`) are reported as the umbrella. A banner naming a
+package whose code is not in the file, directly before another library's code, is noted on
+that library instead. Each finding states what identified it (`identity_basis`) and a
+measured confidence level for that kind of evidence (`identity_confidence`: high, medium,
+low).
+
+Each detector (banner comment, AST version constant, three.js revision, version phrase,
+learned version assignment, nearest version literal, optional release database) reports
+what it sees; the same version literal seen by several detectors counts once. The default
+`--lib-version-policy conservative` takes library-specific explicit evidence first and never
+lets weaker evidence (or the release database) override it. Disagreement is reported as
+`version_status: conflict` and a release-database tie as `ambiguous`, both with
+`version: "unknown"` and `version_candidates`. Advisories are given only for exact versions;
+`possible_advisories` lists what would apply to each candidate. Every observation is kept
+in `version_evidence`.
+
+`majority` and `weighted` (with a versioned `--lib-weights` file) are experimental and not
+calibrated: their `support_permille` is normalized evidence support, not a probability.
 
 ## Monitor for changes
 
@@ -151,9 +228,10 @@ redirects can't leave the scope.
 | Client routes | Router configs incl. nested `children` (`/admin/users/:id`), Next.js pages |
 | GraphQL | Operations and variables from `gql` templates, query strings, precompiled Apollo documents, persisted-query hashes |
 | DOM XSS hints | `location.*`, `document.referrer`, `window.name`, postMessage data → `innerHTML`, `eval`, `document.write`, jQuery `.html()`, `location =`, `dangerouslySetInnerHTML` …, also through function parameters (`via render()`) (for review, not confirmed bugs) |
-| Libraries | Versions from banners and constants; advisories from a small built-in table, or from OSV with `--osv` |
+| Libraries | ~3 300 packages by fingerprint, any by banner or source-map path; bundled dependencies reported under the package that includes them; versions from banners, header comments, constants (also through minified variables: `t.VERSION=e`); advisories from a small built-in table, or from OSV with `--osv` / `--osv-db` |
+| Obfuscated code | javascript-obfuscator string arrays and Dean Edwards' packer decoded before analysis |
 | String sweep | Other path-like strings (low confidence) |
-| Secrets | AWS, Google, GitHub, Slack, Stripe, SendGrid, JWT, private keys (with key material), credential-named variables/properties/headers (`apiKey`, `X-…-DeveloperKey`, `Ocp-Apim-Subscription-Key`), credentials in URLs (`?api_key=…`); one finding per value per file, notes for public-by-design keys, JWT claims decoded (Supabase `anon` vs `service_role`); redacted unless `--show-secrets` |
+| Secrets | AWS, Google, GitHub, Slack, Stripe, SendGrid, JWT, private keys (with key material), credential-named variables/properties/headers (`apiKey`, `X-…-DeveloperKey`, `Ocp-Apim-Subscription-Key`), credentials in URLs (`?api_key=…`); one finding per value per file, notes for public-by-design keys, JWT claims decoded (Supabase `anon` vs `service_role`); confidence raised for a value sent in a credential header (`Authorization`, `X-Api-Key`, also `"Bearer " + token`), lowered for test/example names and files, with the reason in the note; redacted unless `--show-secrets` |
 
 URL building is resolved through constants, object paths, template literals, `+`,
 `.concat()` and `encodeURIComponent`, with scope-aware variable resolution. Anything
@@ -177,18 +255,23 @@ inputs (results and full method will be published with the accompanying paper):
 
 No comparison with commercial tools was made.
 
-## Known issues (v0.1.0)
+## Known issues
 
-- `--lib-db` can replace a version stated in the file with a wrong database match on real,
-  re-bundled builds. Without `--lib-db` the version shown is the one the file states.
 - Library identity can be wrong in large bundles for a few libraries with generic markers
-  (d3, tippy.js, zepto, jszip); treat those as hints.
+  (d3, tippy.js, zepto, jszip); treat those as hints. Version fusion cannot repair a wrong
+  identity.
+- A release-database fit that is unique but has foreign strings is still taken as the
+  version when nothing in the file states one; versions written in template literals
+  (`` `19.2.7` ``) are not read. Thresholds await calibration.
 - No rule for hard-coded password literals (`password: "…"`); only credential formats and
   credential-named keys are detected.
-- Files over 20 MB and nesting deeper than 10,000 levels are skipped (reported in `skipped`).
-- UTF-16 files, HTML saved with a `.js` extension and TypeScript syntax in `.js` files are not
-  analysed.
-- A missing input path prints an error but exits with code 0.
+- Very long member chains (`a.b.b.b…`, tens of thousands of links) make the DOM-flow
+  analysis slow (minutes for 20 000 links); they are not limited by the nesting guard.
+- Inputs above `--max-file-size` (at most 128 MiB) and nesting above 100 000 are skipped.
+
+In v0.1.0-alpha (fixed on `main`): `--lib-db` could replace a version stated in the file;
+UTF-16, HTML-as-`.js`, TypeScript in `.js` and NUL characters were not handled; a missing
+input path exited with 0.
 
 ## Layout
 

@@ -151,7 +151,14 @@ pub fn apply(libs: &mut [Library], adv: &Advisories) {
 
 /// Same, naming the source (e.g. "osv export" for `--osv-db`).
 pub fn apply_from(libs: &mut [Library], adv: &Advisories, source: &str) {
-    for l in libs {
+    // Only exact versions: an unknown or undecided version has no advisory answer, and an
+    // empty OSV answer for it must not read as "no known vulnerabilities".
+    for l in libs.iter_mut() {
+        // packages a library includes are findings too
+        apply_from(&mut l.includes, adv, source);
+        if !l.version_is_exact() {
+            continue;
+        }
         if let Some(list) = adv.get(&(l.name.clone(), l.version.clone())) {
             l.advisories = list.clone();
             l.advisories_from = source.into();
@@ -159,11 +166,62 @@ pub fn apply_from(libs: &mut [Library], adv: &Advisories, source: &str) {
     }
 }
 
-/// Unique (name, version) pairs.
+/// Unique (name, version) pairs of libraries (and the packages they include) whose version is
+/// exact.
 pub fn unique<'a>(libs: impl IntoIterator<Item = &'a Library>) -> Vec<(String, String)> {
     libs.into_iter()
+        .flat_map(Library::with_included)
+        // a name only as a banner wrote it could be another npm package's: no lookups for it
+        .filter(|l| l.version_is_exact() && l.name_source.as_deref() != Some("banner-unverified"))
         .map(|l| (l.name.clone(), l.version.clone()))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lib(version: &str, status: Option<&str>) -> Library {
+        Library {
+            name: "jquery".into(),
+            version: version.into(),
+            name_source: None,
+            evidence: String::new(),
+            advisories: vec!["built-in advisory".into()],
+            advisories_from: "built-in".into(),
+            version_status: status.map(str::to_string),
+            version_policy: None,
+            version_candidates: vec![],
+            version_evidence: vec![],
+            version_abstained: vec![],
+            possible_advisories: vec![],
+            includes: vec![],
+            identity_basis: vec![],
+            identity_confidence: None,
+        }
+    }
+
+    #[test]
+    fn unverified_banner_names_are_not_looked_up() {
+        let mut l = lib("1.2.3", Some("exact"));
+        l.name_source = Some("banner-unverified".into());
+        assert!(unique([&l]).is_empty());
+        assert_eq!(unique([&lib("1.2.3", Some("exact"))]).len(), 1);
+    }
+
+    #[test]
+    fn only_exact_versions_are_looked_up_or_updated() {
+        let libs = vec![lib("3.4.1", Some("exact")), lib("unknown", Some("conflict")), lib("unknown", None), lib("3.5.0", None)];
+        assert_eq!(unique(&libs), [("jquery".to_string(), "3.4.1".to_string()), ("jquery".to_string(), "3.5.0".to_string())]);
+        // an (empty) answer for "unknown" must not turn into "no known vulnerabilities"
+        let mut libs = libs;
+        let mut adv = Advisories::new();
+        adv.insert(("jquery".into(), "unknown".into()), vec![]);
+        adv.insert(("jquery".into(), "3.4.1".into()), vec!["GHSA-x".into()]);
+        apply(&mut libs, &adv);
+        assert_eq!(libs[0].advisories, ["GHSA-x"]);
+        assert_eq!(libs[1].advisories_from, "built-in");
+    }
 }

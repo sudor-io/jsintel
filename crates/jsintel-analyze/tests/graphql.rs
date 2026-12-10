@@ -49,3 +49,16 @@ fn prose_is_not_graphql() {
     // "mutation testing {" does look like an operation; that's accepted. Prose without braces isn't.
     assert!(r.graphql.iter().all(|o| o.name.as_deref() != Some("to")), "{:?}", r.graphql);
 }
+
+#[test]
+fn persisted_queries_keep_their_operation_name_and_variables() {
+    let h = "bc7f79d4d4869261a2717d5c91b40c52c106d597344994d638baa4eedc18e91b";
+    let r = run(&format!(
+        r#"fetch("/graphql",{{method:"POST",body:JSON.stringify({{operationName:"FetchAccounts",variables:{{sku,limit:10}},extensions:{{persistedQuery:{{version:1,sha256Hash:"{h}"}}}}}})}});"#
+    ));
+    assert_eq!(ops(&r), [("persisted".into(), Some("FetchAccounts".into()), vec!["sku".into(), "limit".into()])]);
+    assert_eq!(r.graphql[0].hash.as_deref(), Some(h));
+    // a bare persisted-query object (no request around it) still reports the hash
+    let r = run(&format!(r#"const ext = {{persistedQuery: {{version: 1, sha256Hash: "{h}"}}}};"#));
+    assert_eq!(ops(&r), [("persisted".into(), None, vec![])]);
+}

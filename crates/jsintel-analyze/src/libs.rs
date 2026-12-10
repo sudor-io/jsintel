@@ -2,29 +2,41 @@
 //!
 //! Evidence:
 //! 1. **Fingerprints**: string literals that occur in a library's own published builds and in
-//!    no other listed library's builds, computed by `tools/libfp/build.py` from npm packages and
-//!    embedded from `data/libfp.json`. A library is present when enough of its anchors occur.
+//!    no other listed package's files, embedded from `data/libfp.json`. The table holds the
+//!    curated libraries (`tools/libfp/build.py`, `libraries.txt`) and npm packages chosen by a
+//!    fixed popularity rule (`tools/libfp/coverage.py`, `popular.py`: jsDelivr's top 2 000, npm's
+//!    high-impact packages with a browser build or a bundler entry, their common dependencies;
+//!    string literals taken from the syntax tree of four releases' CDN file and bundle, unique as
+//!    substrings across every package's files except its bundlers'), and function anchors. A
+//!    library is present when enough of its anchors occur.
 //! 2. **Version**: a version-shaped literal assigned to a name the library uses for its version
 //!    (`VERSION`, `version`, …, learned from its builds), nearest to that library's anchors;
-//!    or the version in its banner comment; or an AST version constant (`jQuery.fn.jquery`,
-//!    AngularJS's `{full, codeName}`).
+//!    or the version in its banner comment (also on a `Version:` line of a banner that names it);
+//!    or a version line in the header comment before its code, for libraries whose builds state
+//!    it that way (TinyMCE); or an AST version constant (`jQuery.fn.jquery`, AngularJS's
+//!    `{full, codeName}`).
 //! 3. **Banners** also identify a library on their own, but only the name a banner *starts*
 //!    with counts ("Lodash … Based on Underscore.js 1.8.3" is lodash), and a build file name in
 //!    the banner (`react-dom.production.min.js`) names the package.
 //!
+//! 4. **Relations** (`data/librel.json`): what a package includes (its dependencies) and carries
+//!    (code its own builds hold), and lockstep umbrellas — a finding inside another's code is
+//!    reported under it (`Library::includes`), a lockstep component as its umbrella.
+//!
 //! The advisory table is a small built-in seed; OSV (online or an offline export) replaces it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use aho_corasick::AhoCorasick;
-use jsintel_core::Library;
+use jsintel_core::{Library, VersionCandidate, VersionEvidence};
 use oxc_ast::ast::{Expression, ObjectExpression, ObjectPropertyKind, Program};
 use oxc_ast_visit::{Visit, walk};
 use regex::Regex;
 use serde::Deserialize;
 
 use crate::bindings::Bindings;
+use crate::fusion::{self, Attribution, Detector, Observation, Policy};
 use crate::tpl::unwrap;
 
 /// Our library name → npm package name, for OSV queries. Names are npm names already; older
@@ -59,6 +71,34 @@ struct Fingerprint {
     /// and unique to it among the listed libraries.
     #[serde(default)]
     version_phrases: Vec<String>,
+    /// Its builds state their own version in a header comment that does not name the library
+    /// (TinyMCE: `/** Copyright (c) Tiny Technologies … Version: 5.7.0 (2021-02-10) */`, or a
+    /// build stamp `// 4.7.6 (2018-01-29)`), learned from its training builds.
+    #[serde(default)]
+    version_header: bool,
+    /// Packages whose builds bundle this one (an SDK that includes axios): found inside one of
+    /// their code, this library is part of it, not a separate inclusion.
+    #[serde(default)]
+    contained_in: Vec<String>,
+    /// `curated` (hand-picked list, anchors may be any substring) or `popular` (anchors are whole
+    /// string literals, matched against the file's literals).
+    #[serde(default)]
+    source: String,
+    /// Function fingerprints (`fnfp`, 64-bit hex) unique to this package and present in most of
+    /// its releases: identity that survives production builds without its messages.
+    #[serde(default)]
+    fn_anchors: Vec<String>,
+    /// Packages with the same code under other names (forks, re-packages), from the builder.
+    #[serde(default)]
+    group: Vec<String>,
+    /// Curated libraries: whole string literals learned from their builds the way popular
+    /// packages' anchors are (unique across every indexed package), matched by hash next to the
+    /// hand-picked substring anchors.
+    #[serde(default)]
+    literal_anchors: Vec<String>,
+    /// Popularity rank of a popular package (curated libraries have none and come first).
+    #[serde(default)]
+    rank: Option<u32>,
 }
 
 fn default_distance() -> usize {
@@ -70,10 +110,93 @@ struct FingerprintFile {
     libraries: BTreeMap<String, Fingerprint>,
 }
 
+/// Package relations (`data/librel.json`, `tools/libfp/relations.py apply`), read the first time
+/// a file has library findings to relate.
+#[derive(Deserialize, Default)]
+struct RelationFile {
+    /// Package → its runtime dependencies (npm metadata, three levels) that are in the identity
+    /// index, each with the first and last of the package's releases that declare it. Found
+    /// inside or next to it (where a bundler puts a dependency), they are reported as part of it.
+    #[serde(default)]
+    includes: HashMap<String, HashMap<String, Vec<String>>>,
+    /// Package → the packages the engine reports on its own published builds (a vendored loader,
+    /// bundled plugins, shared strings): found within its code, they are part of it.
+    #[serde(default)]
+    carries: HashMap<String, Vec<String>>,
+    /// Package → the package that releases it in lockstep (pins it at its own version, and it
+    /// never published on its own: `@vue/runtime-core` → `vue`), for every package the engine
+    /// can name (indexed, in the version database, or by a banner): such a component's code is
+    /// reported as that package.
+    #[serde(default)]
+    part_of: HashMap<String, String>,
+}
+
+type Range = ((u32, u32, u32), (u32, u32, u32));
+
+struct Relations {
+    /// package → normal forms (`name_norm`) of its dependencies, with the releases declaring each
+    includes: HashMap<String, HashMap<String, Option<Range>>>,
+    /// package → normal forms of what its builds carry (and of every indexed library that names
+    /// it in `contained_in`)
+    carries: HashMap<String, std::collections::HashSet<String>>,
+    part_of: HashMap<String, String>,
+    /// library index → indexes of the indexed libraries it includes or carries (hollow rule)
+    holds: HashMap<usize, Vec<usize>>,
+}
+
+static REL: LazyLock<Relations> = LazyLock::new(|| {
+    let db = &*DB;
+    let file: RelationFile = serde_json::from_str(include_str!("../data/librel.json")).unwrap_or_default();
+    let includes: HashMap<String, HashMap<String, Option<Range>>> = file
+        .includes
+        .into_iter()
+        .map(|(y, deps)| {
+            let m = deps
+                .into_iter()
+                .map(|(x, r)| {
+                    let range = match r.as_slice() {
+                        [a, b] => parse_version(a).zip(parse_version(b)),
+                        _ => None,
+                    };
+                    (name_norm(&x), range)
+                })
+                .collect();
+            (y, m)
+        })
+        .collect();
+    let mut carries: HashMap<String, std::collections::HashSet<String>> =
+        file.carries.into_iter().map(|(y, xs)| (y, xs.iter().map(|x| name_norm(x)).collect())).collect();
+    for (x, fp) in db.fps.iter().enumerate() {
+        for c in &fp.contained_in {
+            carries.entry(c.clone()).or_default().insert(name_norm(&db.names[x]));
+        }
+    }
+    let by_norm: HashMap<String, usize> = db.names.iter().enumerate().map(|(i, n)| (name_norm(n), i)).collect();
+    let mut holds: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (y, set) in includes.iter().map(|(y, m)| (y, m.keys().collect::<Vec<_>>())).chain(carries.iter().map(|(y, s)| (y, s.iter().collect()))) {
+        let Some(&b) = db.by_name.get(y) else { continue };
+        for n in set {
+            if let Some(&a) = by_norm.get(n) {
+                let v = holds.entry(b).or_default();
+                if a != b && !v.contains(&a) {
+                    v.push(a);
+                }
+            }
+        }
+    }
+    Relations { includes, carries, part_of: file.part_of, holds }
+});
+
 struct Db {
     names: Vec<String>,
     fps: Vec<Fingerprint>,
+    /// substring anchors (curated libraries)
     ac: AhoCorasick,
+    /// AC pattern index → anchor index
+    ac_anchor: Vec<usize>,
+    /// whole-literal anchors (popular packages) by their feature hash (`fnfp::string_hash`) →
+    /// anchor index
+    literal_anchor: HashMap<u64, usize>,
     /// anchor pattern index → library index
     owner: Vec<usize>,
     /// anchor pattern index → is a bare identifier (`componentDidMount`)
@@ -87,6 +210,15 @@ struct Db {
     /// version phrases (case-insensitive) and their library
     phrases: AhoCorasick,
     phrase_owner: Vec<usize>,
+    /// library index → indexes of the libraries it bundles
+    contains: Vec<Vec<usize>>,
+    /// function anchor hash → library index; library index → its number of function anchors
+    fn_anchor: HashMap<u64, usize>,
+    fn_count: Vec<usize>,
+    /// every learned version name, lower case (`version`, `reconcilerversion`, …)
+    version_names: std::collections::HashSet<String>,
+    /// library name → index
+    by_name: HashMap<String, usize>,
 }
 
 /// Web-platform vocabulary (CSS colour names, WebGL extension names, DOM members, lifecycle
@@ -104,23 +236,56 @@ fn is_identifier(s: &str) -> bool {
 }
 
 static DB: LazyLock<Db> = LazyLock::new(|| {
+    // `JSINTEL_PROFILE_DB`: start-up cost of the table, by step, on stderr
+    let t0 = std::time::Instant::now();
+    let step = |what: &str| {
+        if std::env::var_os("JSINTEL_PROFILE_DB").is_some() {
+            eprintln!("db: {what} {:?}", t0.elapsed());
+        }
+    };
     let file: FingerprintFile = serde_json::from_str(include_str!("../data/libfp.json")).expect("valid libfp.json");
-    let (mut names, mut fps, mut patterns, mut owner) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    step("parse");
+    let (mut names, mut fps, mut owner) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut identifier, mut sentence) = (Vec::new(), Vec::new());
     let mut has_message = Vec::new();
     let mut has_sentence = Vec::new();
+    let (mut substrings, mut ac_anchor, mut literal_anchor) = (Vec::new(), Vec::new(), HashMap::new());
     for (i, (name, fp)) in file.libraries.into_iter().enumerate() {
-        for a in &fp.anchors {
-            patterns.push(a.clone());
+        let (mut message, mut sentences) = (false, false);
+        // each anchor classified once (identifier, sentence); strings are not kept, only their
+        // hashes and, for the curated substring anchors, the automaton's patterns
+        let mut add = |a: &str, substring: bool| {
+            let at = owner.len();
+            if substring {
+                substrings.push(a.to_string());
+                ac_anchor.push(at);
+            } else {
+                literal_anchor.entry(crate::fnfp::string_hash(a)).or_insert(at);
+            }
+            let (id, sen) = (is_identifier(a), is_sentence(a));
+            message |= !id;
+            sentences |= sen;
+            identifier.push(id);
+            sentence.push(sen);
             owner.push(i);
+        };
+        let substring = fp.source != "popular";
+        for a in &fp.anchors {
+            add(a, substring);
         }
-        has_message.push(fp.anchors.iter().any(|a| !is_identifier(a)));
-        has_sentence.push(fp.anchors.iter().any(|a| is_sentence(a)));
+        for a in &fp.literal_anchors {
+            add(a, false);
+        }
+        has_message.push(message);
+        has_sentence.push(sentences);
         names.push(name);
         fps.push(fp);
     }
-    let identifier = patterns.iter().map(|p| is_identifier(p)).collect();
-    let sentence = patterns.iter().map(|p| is_sentence(p)).collect();
-    let ac = AhoCorasick::new(&patterns).expect("anchor automaton");
+    // Popular-package anchors are whole literals, looked up in a hash set: an automaton over all
+    // ~7 000 anchors would take ~30 ms to build in every process.
+    step("anchors");
+    let ac = AhoCorasick::new(&substrings).expect("anchor automaton");
+    step("automaton");
     let (mut ph, mut phrase_owner) = (Vec::new(), Vec::new());
     for (i, fp) in fps.iter().enumerate() {
         for p in &fp.version_phrases {
@@ -129,7 +294,48 @@ static DB: LazyLock<Db> = LazyLock::new(|| {
         }
     }
     let phrases = AhoCorasick::builder().ascii_case_insensitive(true).build(&ph).expect("phrase automaton");
-    Db { names, fps, ac, owner, identifier, has_message, sentence, has_sentence, phrases, phrase_owner }
+    let index: HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+    let containers: Vec<Vec<usize>> = fps.iter().map(|fp| fp.contained_in.iter().filter_map(|c| index.get(c.as_str()).copied()).collect()).collect();
+    let mut contains: Vec<Vec<usize>> = vec![Vec::new(); fps.len()];
+    for (b, cs) in containers.iter().enumerate() {
+        for &a in cs {
+            contains[a].push(b);
+        }
+    }
+    step("tables");
+    let by_name = names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
+    let version_names = fps.iter().flat_map(|fp| fp.version_keys.iter().map(|k| k.to_ascii_lowercase())).collect();
+    let mut fn_anchor = HashMap::new();
+    let fn_count = fps
+        .iter()
+        .enumerate()
+        .map(|(i, fp)| {
+            let hs: Vec<u64> = fp.fn_anchors.iter().filter_map(|h| u64::from_str_radix(h, 16).ok()).collect();
+            for &h in &hs {
+                fn_anchor.insert(h, i);
+            }
+            hs.len()
+        })
+        .collect();
+    Db {
+        names,
+        fps,
+        ac,
+        ac_anchor,
+        literal_anchor,
+        owner,
+        identifier,
+        has_message,
+        sentence,
+        has_sentence,
+        phrases,
+        phrase_owner,
+        contains,
+        fn_anchor,
+        fn_count,
+        version_names,
+        by_name,
+    }
 });
 
 /// Banner spellings → npm name.
@@ -185,15 +391,106 @@ const BANNER_NAMES: &[(&str, &str)] = &[
 ];
 
 /// A banner names its library first: `/*! jQuery v3.4.1 |`, `/** @license React v16.14.0`,
-/// `/*!\n * Bootstrap v5.3.3 (…)`. Only leading decoration may come before the name.
+/// `/*!\n * Bootstrap v5.3.3 (…)`, `/*! Socket.IO.js build:0.7.2`. Only leading decoration may come
+/// before the name.
 static BANNER: LazyLock<Regex> = LazyLock::new(|| {
     let names: Vec<String> = BANNER_NAMES.iter().map(|(n, _)| regex::escape(n)).collect();
     Regex::new(&format!(
-        r"(?i)^[\s/*!@]*(?:license\s+)?({})(?:\s+JavaScript Library)?\s*(?:-\s*)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b",
+        r"(?i)^[\s/*!@]*(?:license\s+)?({})(?:\.min)?(?:\.js)?(?:\s+JavaScript Library)?\s*(?:-\s*)?(?:(?:build|version|ver|release)\s*[:.]?\s*)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b",
         names.join("|")
     ))
     .unwrap()
 });
+
+/// A licence header that names its library first but states no version (lodash's banner is
+/// `/** @license Lodash <https://lodash.com/> … */`; its version is in code): identity only.
+static BANNER_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    let names: Vec<String> = BANNER_NAMES.iter().map(|(n, _)| regex::escape(n)).collect();
+    // The name must end its line (optionally `.js` and a `<url>`): `vue-router`, `jQuery Easing`
+    // and `React DOM` are other packages.
+    Regex::new(&format!(r"(?i)^[\s/*!@]*(?:license[\s/*!@]+)?({})(?:\.js)?[ \t]*(?:<[^>\n]*>)?[ \t]*(?:\r?\n|\*/|$)", names.join("|"))).unwrap()
+});
+
+/// Any library's banner, by format rather than by a list of names: a header comment that starts
+/// with a package-like name and its semantic version (`/*! Swiper 11.1.9`, `/*! numeral.js v2.0.6`,
+/// `/** @license sweetalert2 v11.4.8`, `name - v1.2.3`). Two-word names need the `v`.
+static GENERIC_BANNER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[\s/*!]*(?:@?license[\s/*!]+|@?preserve[\s/*!]+)?(?:((?:@[a-z0-9][a-z0-9_.-]*/)?[a-z][a-z0-9_.-]{1,40})\s*(?:-\s*)?(?:(?:build|version|ver|release)\s*[:.]?\s*)?v?|([a-z][a-z0-9_.-]{1,30} [a-z][a-z0-9_.-]{1,20})\s*(?:-\s*)?v)(\d+\.\d+\.\d+(?:-[0-9a-z.]+)?)\b").unwrap()
+});
+
+/// Words that start a comment sentence, not a library name.
+const NOT_A_NAME: &[&str] = &[
+    "version", "release", "released", "copyright", "license", "licence", "build", "built", "revision", "rev", "file", "see",
+    "to", "the", "this", "from", "and", "or", "author", "authors", "generated", "compiled", "minified", "last", "updated",
+    "modified", "date", "edited", "uses", "using", "requires", "required", "based", "ported", "forked", "fixed", "patched",
+    "since", "added", "removed", "deprecated", "changed", "for", "in", "on", "at", "of", "with", "by", "as", "is", "it", "if",
+    "note", "todo", "fixme", "hack", "warning", "v", "vs", "node", "npm", "es", "es5", "es6", "ecmascript", "javascript",
+    "typescript", "chrome", "firefox", "safari", "ie", "edge", "webkit", "opera", "android", "ios", "http", "https", "html",
+    "css", "json", "utf", "unicode", "semver",
+    // parts of something, not a package
+    "core", "section", "component", "components", "plugin", "plugins", "module", "modules", "lib", "library", "utils", "util",
+    "helpers", "helper", "common", "main", "index", "app", "bundle", "vendor", "dist", "src", "polyfill", "polyfills", "shim",
+    "shims", "runtime", "client", "server", "base", "init", "config", "theme", "styles", "style", "script", "scripts", "addon",
+    "extension", "widget", "widgets", "locale", "locales", "lang", "i18n",
+];
+
+/// A package name's normal form: lower case, without a `.js`/`js`/`.css`/`css` suffix and without
+/// punctuation (`Lo-Dash` and `lodash`, `UAParser.js` and `ua-parser-js`, `Materialize` and
+/// `materialize-css` meet).
+fn name_norm(n: &str) -> String {
+    let mut s = n.trim().to_ascii_lowercase();
+    for suf in [".js", "-js", "js", ".css", "-css", "css"] {
+        if s.len() > suf.len() + 2 && s.ends_with(suf) {
+            s.truncate(s.len() - suf.len());
+            break;
+        }
+    }
+    s.chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+/// Known packages (fingerprint table, curated banner names) by normal form; `None` where two
+/// known names share one.
+static KNOWN_BY_NORM: LazyLock<HashMap<String, Option<String>>> = LazyLock::new(|| {
+    let mut m: HashMap<String, Option<String>> = HashMap::new();
+    let known = DB.names.iter().map(String::as_str).chain(BANNER_NAMES.iter().map(|(_, c)| *c));
+    for k in known {
+        let e = m.entry(name_norm(k)).or_insert_with(|| Some(k.to_string()));
+        if e.as_deref() != Some(k) {
+            *e = None;
+        }
+    }
+    m
+});
+
+/// A banner's name is a known package's when their normal forms agree.
+fn known_name(n: &str) -> Option<&'static str> {
+    KNOWN_BY_NORM.get(&name_norm(n)).and_then(|k| k.as_deref())
+}
+
+/// Display name → npm-style name: the curated table, a known package with the same normal form,
+/// else lower case, spaces as `-`, no `.js`.
+fn generic_name(name: &str) -> Option<String> {
+    let lower = name.trim().to_ascii_lowercase();
+    if BANNER_NAMES.iter().any(|(n, _)| *n == lower) {
+        return Some(canonical(&lower));
+    }
+    let first = lower.trim_start_matches('@').split([' ', '.', '/', '-']).next().unwrap_or("");
+    // a scoped package's name is whole with its scope (`@popperjs/core`, `@vue/runtime-core`):
+    // only an unscoped last word can be "core of something"
+    let scoped = lower.starts_with('@') && lower.contains('/') && !lower.contains(' ');
+    let last = if scoped { "" } else { lower.rsplit(['/', ' ']).next().unwrap_or("") };
+    if NOT_A_NAME.contains(&first) || NOT_A_NAME.contains(&last) || !lower.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    let n = lower.replace(' ', "-");
+    // a build file name: `socket.io.min.js`, `foo-min.js`
+    let n = n.strip_suffix(".js").map_or(n.as_str(), |b| b.strip_suffix(".min").or_else(|| b.strip_suffix("-min")).unwrap_or(b)).to_string();
+    if let Some(k) = known_name(&n).or_else(|| BANNER_NAMES.iter().find(|(b, _)| *b == n).map(|(_, c)| *c)) {
+        return Some(k.to_string());
+    }
+    let n = n.trim_end_matches(['.', '-']);
+    (n.len() >= 2).then(|| n.to_string())
+}
 
 /// A copyright notice, licence line or URL: what makes a line comment part of a header.
 static HEADER_MARK: LazyLock<Regex> =
@@ -222,6 +519,26 @@ fn line_header(program: &Program, i: usize, src: &str) -> bool {
         }
         k = next;
     }
+}
+
+/// A version line in a header comment: ` * Version: 2.1.3`, ` * @version 1.4.0`, ` * v3.2.1`, or a
+/// build stamp `// 4.7.6 (2018-01-29)`. Group 1: the version.
+static VERSION_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t/*!]*(?:@?version\s*:?\s*v?|v)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b|^[ \t/]*v?(\d+\.\d+\.\d+)[ \t]+\(\d{4}-\d{2}-\d{2}\)[ \t]*$").unwrap()
+});
+
+/// (version, offset in `text`, is a build stamp). A build number after the version
+/// (`Version: 5.0.0-1` in TinyMCE 5.0.0) is not part of the release's version.
+fn version_line(text: &str) -> Option<(String, usize, bool)> {
+    let c = VERSION_LINE.captures(text)?;
+    let stamp = c.get(1).is_none();
+    let m = c.get(1).or_else(|| c.get(2))?;
+    let v = m.as_str();
+    let v = match v.rsplit_once('-') {
+        Some((core, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => core,
+        _ => v,
+    };
+    Some((v.to_string(), m.start(), stamp))
 }
 
 /// `react-dom.production.min.js` inside a banner names the package exactly.
@@ -259,10 +576,11 @@ fn core(positions: &[usize], gap: usize) -> Vec<usize> {
     best.to_vec()
 }
 
-/// Version getters: `{key:"version",get:function(){return"1.5.1"}}`, `get version(){return"1.5.1"}`.
+/// Version getters: `{key:"version",get:function(){return"1.5.1"}}` (also `get:function get(){…}`,
+/// as Babel names it), `get version(){return"1.5.1"}`.
 static VERSION_GETTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?:key\s*:\s*["']([A-Za-z_$][\w$]*)["']\s*,\s*get\s*:\s*function\s*\(\)\s*\{|\bget\s+([A-Za-z_$][\w$]*)\s*\(\)\s*\{)\s*return\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)["']"#,
+        r#"(?:key\s*:\s*["']([A-Za-z_$][\w$]*)["']\s*,\s*get\s*:\s*function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\)\s*\{|\bget\s+([A-Za-z_$][\w$]*)\s*\(\)\s*\{)\s*return\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)["']"#,
     )
     .unwrap()
 });
@@ -271,9 +589,10 @@ static VERSION_GETTER: LazyLock<Regex> = LazyLock::new(|| {
 static THREE_REVISION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\bREVISION["']?\s*[:=]\s*["'](\d{1,3})["']"#).unwrap());
 
-/// `NAME = "1.2.3"`, `NAME: '1.2.3'`, `"NAME": "v1.2.3"`.
+/// `NAME = "1.2.3"`, `NAME: '1.2.3'`, `"NAME": "v1.2.3"`, `obj.NAME = …`, `obj['NAME'] = …`
+/// (groups: object, if any; name; version).
 static VERSION_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"([A-Za-z_$][\w$]*)["']?\s*[:=]\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)["']"#).unwrap()
+    Regex::new(r#"(?:([A-Za-z_$][\w$]*)(?:\.|\[["']))?([A-Za-z_$][\w$]*)["']?\]?\s*[:=]\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)["']"#).unwrap()
 });
 
 fn canonical(name: &str) -> String {
@@ -332,25 +651,64 @@ pub fn advisories(name: &str, version: &str) -> Vec<String> {
 
 struct ConstVisitor<'v, 'c> {
     b: &'v Bindings<'c>,
-    found: Vec<(String, String, String)>,
+    /// (library, version, label, offset of the version text when the value is a literal here)
+    found: Vec<(String, String, String, Option<usize>)>,
+    /// A learned version name set to a variable that holds a version literal — minified bundles
+    /// move the literal into a variable (`const e="1.7.7"; … t.VERSION=e`): (name, version,
+    /// offset of the assignment, object name).
+    resolved: Vec<(String, String, usize, Option<String>)>,
     /// three.js `X.REVISION = e` where `e` resolves to "145"
-    three_revision: Option<String>,
+    three_revision: Option<(String, Option<usize>)>,
+}
+
+static FULL_SEMVER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$").unwrap());
+
+/// Offset of a string literal's text (after the quote and an optional `v`).
+fn literal_offset(e: &Expression, value: &str) -> Option<usize> {
+    match e {
+        Expression::StringLiteral(s) => Some(s.span.start as usize + 1 + usize::from(value.starts_with('v'))),
+        _ => None,
+    }
 }
 
 impl ConstVisitor<'_, '_> {
-    fn literal(&self, e: &Expression) -> Option<String> {
+    /// A version literal that a variable or member (not a literal written here) resolves to.
+    fn through_variable(&self, e: &Expression) -> Option<String> {
+        if !matches!(e, Expression::Identifier(_) | Expression::StaticMemberExpression(_)) {
+            return None;
+        }
         let v = self.b.resolve(e)?.as_literal()?;
-        parse_version(&v).map(|_| v)
+        let v = v.strip_prefix('v').unwrap_or(&v).to_string();
+        (FULL_SEMVER.is_match(&v)).then_some(v)
+    }
+
+    fn literal(&self, e: &Expression) -> Option<(String, Option<usize>)> {
+        let v = self.b.resolve(e)?.as_literal()?;
+        // a custom build lists its modules after the version: "3.0.0 -ajax,-ajax/jsonp,-effects"
+        let v = v.split_whitespace().next()?.to_string();
+        parse_version(&v)?;
+        let at = literal_offset(e, &v);
+        Some((v, at))
     }
 }
 
 impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
     fn visit_assignment_expression(&mut self, it: &oxc_ast::ast::AssignmentExpression<'a>) {
         if let oxc_ast::ast::AssignmentTarget::StaticMemberExpression(m) = &it.left {
+            if DB.version_names.contains(&m.property.name.to_ascii_lowercase()) {
+                if let Some(v) = self.through_variable(unwrap(&it.right)) {
+                    let obj = match &m.object {
+                        Expression::Identifier(i) => Some(i.name.to_string()),
+                        _ => None,
+                    };
+                    self.resolved.push((m.property.name.to_string(), v, it.span.start as usize, obj));
+                }
+            }
             if m.property.name == "REVISION" && self.three_revision.is_none() {
                 if let Some(v) = self.b.resolve(unwrap(&it.right)).and_then(|t| t.as_literal()) {
                     if !v.is_empty() && v.len() <= 3 && v.bytes().all(|c| c.is_ascii_digit()) {
-                        self.three_revision = Some(v);
+                        let at = literal_offset(unwrap(&it.right), &v);
+                        self.three_revision = Some((v, at));
                     }
                 }
             }
@@ -369,15 +727,26 @@ impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
                 _ => None,
             })
         };
+        for p in &it.properties {
+            if let ObjectPropertyKind::ObjectProperty(p) = p {
+                if let (false, Some(k)) = (p.computed, p.key.static_name()) {
+                    if DB.version_names.contains(&k.to_ascii_lowercase()) {
+                        if let Some(v) = self.through_variable(unwrap(&p.value)) {
+                            self.resolved.push((k.to_string(), v, p.span.start as usize, None));
+                        }
+                    }
+                }
+            }
+        }
         // jQuery.fn = { jquery: version, constructor: …, length: 0, … }
-        if let Some(v) = prop("jquery").and_then(|e| self.literal(unwrap(e))) {
-            self.found.push(("jquery".into(), v, "jQuery.fn.jquery".into()));
+        if let Some((v, at)) = prop("jquery").and_then(|e| self.literal(unwrap(e))) {
+            self.found.push(("jquery".into(), v, "jQuery.fn.jquery".into(), at));
         }
         // angular.version = { full: "1.8.2", major: 1, …, codeName: "…" }
         if prop("codeName").is_some() {
-            if let Some(v) = prop("full").and_then(|e| self.literal(unwrap(e))) {
+            if let Some((v, at)) = prop("full").and_then(|e| self.literal(unwrap(e))) {
                 if v.starts_with("1.") {
-                    self.found.push(("angular".into(), v, "angular.version".into()));
+                    self.found.push(("angular".into(), v, "angular.version".into(), at));
                 }
             }
         }
@@ -385,20 +754,156 @@ impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
     }
 }
 
-pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crate::libdb::LibDb>) -> Vec<Library> {
-    // name → (version, evidence); the first evidence for a name wins, in order of reliability.
-    let mut found: BTreeMap<String, (String, String)> = BTreeMap::new();
+/// String literals whose source text has escapes: decoded value and offset.
+struct EscapedLiterals<'s>(Vec<(&'s str, usize)>);
+
+impl<'a: 's, 's> Visit<'a> for EscapedLiterals<'s> {
+    fn visit_string_literal(&mut self, it: &oxc_ast::ast::StringLiteral<'a>) {
+        if it.raw.as_ref().is_some_and(|r| r.contains('\\')) {
+            self.0.push((it.value.as_str(), it.span.start as usize));
+        }
+    }
+}
+
+/// Version observations and identity of one library in one file.
+#[derive(Default, Clone)]
+struct Entry {
+    /// "fingerprint (N anchors)" when the fingerprints identified it.
+    identity: Option<String>,
+    obs: Vec<Observation>,
+    /// Detectors that apply to this library.
+    applicable: BTreeSet<Detector>,
+    /// Named only by a banner, in a form no known package has (see `Library::name_source`).
+    unverified_name: bool,
+    /// Version database view: per indexed release, the matching features it lacks; the fewest;
+    /// how many matched; releases with too few features to judge (under a quarter of the
+    /// package's richest release).
+    db_fit: Option<DbFit>,
+    /// Where its identity evidence is (anchors, function anchors, banners): its extent in the
+    /// file, for deciding which library's code it is part of.
+    positions: Vec<usize>,
+    /// Remarks for the evidence text.
+    notes: Vec<String>,
+    /// What identified it (`fingerprint`, `function-fingerprint`, `version-db`,
+    /// `licence-banner`, `lockstep`; `banner` and `banner-unverified` are added from the
+    /// observations), and how many string anchors.
+    basis: BTreeSet<&'static str>,
+    anchor_hits: usize,
+}
+
+/// The version database's view of one library's code.
+#[derive(Clone)]
+struct DbFit {
+    /// indexed releases (ascending) and the matching features each lacks
+    lacks: Vec<(String, usize)>,
+    /// the fewest any release lacks, and how many features matched
+    best: usize,
+    matched: usize,
+    /// releases with too few recorded features to judge (under a quarter of the richest)
+    thin: std::collections::HashSet<String>,
+    /// every published stable release (empty: unknown)
+    all: std::collections::HashSet<String>,
+}
+
+impl DbFit {
+    /// Matching features release `v` lacks: its own count when it is indexed; otherwise the
+    /// better of its indexed neighbours' (a release between two indexed ones carries one of
+    /// their codes). None when the release (or every neighbour) is too thinly recorded to judge.
+    fn lacks(&self, v: &str) -> Option<usize> {
+        if let Some((_, f)) = self.lacks.iter().find(|(r, _)| r == v) {
+            return (!self.thin.contains(v)).then_some(*f);
+        }
+        let k = parse_version(v)?;
+        let next = self.lacks.partition_point(|(r, _)| parse_version(r).is_some_and(|x| x < k));
+        [next.checked_sub(1), (next < self.lacks.len()).then_some(next)]
+            .into_iter()
+            .flatten()
+            .filter(|&i| !self.thin.contains(&self.lacks[i].0))
+            .map(|i| self.lacks[i].1)
+            .min()
+    }
+
+    /// Whether npm has `v` as a stable release of the package (None: the list is unknown).
+    fn published(&self, v: &str) -> Option<bool> {
+        (!self.all.is_empty()).then(|| self.all.contains(v))
+    }
+}
+
+impl Entry {
+    fn add(&mut self, detector: Detector, version: String, at: Option<usize>, fallback: &str, attribution: Attribution, label: String) {
+        let span = at.map(|a| (a as u32, (a + version.len()) as u32));
+        let provenance = at.map_or_else(|| fallback.to_string(), |a| format!("@{a}"));
+        self.obs.push(Observation { detector, candidates: vec![version], provenance, span, attribution, label });
+    }
+}
+
+/// Where `version` occurs as a quoted literal, if exactly once: the shared provenance of an
+/// AST constant whose value was resolved through a variable.
+fn unique_literal(src: &str, version: &str) -> Option<usize> {
+    let mut at = None;
+    for q in ['"', '\''] {
+        let lit = format!("{q}{version}{q}");
+        for (i, _) in src.match_indices(lit.as_str()) {
+            if at.is_some() {
+                return None;
+            }
+            at = Some(i + 1);
+        }
+    }
+    at
+}
+
+pub fn find(
+    program: &Program,
+    src: &str,
+    b: &Bindings,
+    release_db: Option<&crate::libdb::LibDb>,
+    version_db: Option<&crate::vdb::VersionDb>,
+    policy: &Policy,
+) -> Vec<Library> {
+    // Every detector reports what it sees; `fusion::decide` chooses. No detector overrides another.
+    let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
 
     // 1. Fingerprints.
     let db = &*DB;
     let mut hits: HashMap<usize, (std::collections::HashSet<usize>, Vec<usize>)> = HashMap::new();
+    let mut hit = |anchor: usize, at: usize| {
+        let e = hits.entry(db.owner[anchor]).or_default();
+        e.0.insert(anchor);
+        e.1.push(at);
+    };
     for m in db.ac.find_overlapping_iter(src) {
-        let lib = db.owner[m.pattern().as_usize()];
-        let e = hits.entry(lib).or_default();
-        e.0.insert(m.pattern().as_usize());
-        e.1.push(m.start());
+        hit(db.ac_anchor[m.pattern().as_usize()], m.start());
     }
-    let present: Vec<(usize, usize, Vec<usize>)> = hits
+    // Literals written with escapes (`"\x50opper"`, `\u0041`) hide substring anchors from the
+    // raw text: their decoded values are searched too.
+    if src.contains("\\x") || src.contains("\\u") {
+        let mut esc = EscapedLiterals(Vec::new());
+        esc.visit_program(program);
+        for (value, at) in esc.0 {
+            for m in db.ac.find_overlapping_iter(value) {
+                hit(db.ac_anchor[m.pattern().as_usize()], at);
+            }
+        }
+    }
+    // One walk gives the string features (whole-literal anchors, by hash) and the function
+    // fingerprints (version database).
+    let feats = crate::fnfp::of_program(program);
+    for &(h, at) in &feats.strings {
+        if let Some(&a) = db.literal_anchor.get(&h) {
+            hit(a, at as usize);
+        }
+    }
+    // Function anchors: structural fingerprints unique to a package.
+    let mut fn_hits: HashMap<usize, (std::collections::HashSet<u64>, Vec<usize>)> = HashMap::new();
+    for &(h, at) in &feats.functions {
+        if let Some(&lib) = db.fn_anchor.get(&h) {
+            let e = fn_hits.entry(lib).or_default();
+            e.0.insert(h);
+            e.1.push(at as usize);
+        }
+    }
+    let mut present: Vec<(usize, usize, Vec<usize>)> = hits
         .into_iter()
         .filter(|(lib, (ids, _))| {
             let strict = ids.len() >= db.fps[*lib].min_hits
@@ -408,16 +913,65 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
             // kinds also identifies the library: six message-like anchors, or ten anchors that
             // are a large share of its fingerprint.
             let messages = ids.iter().filter(|&&i| !db.identifier[i]).count();
-            let share = ids.len() * 100 >= db.fps[*lib].anchors.len() * 45;
+            let share = ids.len() * 100 >= (db.fps[*lib].anchors.len() + db.fps[*lib].literal_anchors.len()) * 45;
             strict || messages >= 6 || (ids.len() >= 10 && share)
         })
         .map(|(lib, (ids, pos))| (lib, ids.len(), pos))
         .collect();
+    // A library is also present when enough of its function anchors occur (at least 4, and 30 %
+    // of them); function positions join a string-identified library's positions.
+    let mut by_functions: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for (lib, (hs, pos)) in fn_hits {
+        if let Some(p) = present.iter_mut().find(|p| p.0 == lib) {
+            p.2.extend(pos);
+        } else if hs.len() >= 4 && hs.len() * 10 >= db.fn_count[lib] * 3 {
+            by_functions.insert(lib);
+            present.push((lib, hs.len(), pos));
+        }
+    }
 
-    // 2. Banners (comments only); the version is used for a fingerprinted library too.
-    let mut banner: BTreeMap<String, String> = BTreeMap::new();
+    // 2. Banners (comments only): every banner, with the offset of its version text.
+    let mut banners: Vec<(String, String, usize)> = Vec::new();
+    let mut generic_names: BTreeSet<String> = BTreeSet::new();
+    let mut named: Vec<(String, usize)> = Vec::new();
+    // Header comments that state a version but name no library: (start, end, version, offset).
+    let mut header_versions: Vec<(usize, usize, String, usize)> = Vec::new();
     for (i, c) in program.comments.iter().enumerate() {
         let text = src.get(c.span.start as usize..c.span.end as usize).unwrap_or("");
+        if BANNER.captures(text).is_none() {
+            // A version-less licence header (`/*!`, `@license`, or a copyright/licence/URL line)
+            // still names the library.
+            let header = text.starts_with("/*!") || text.contains("@license") || text.contains("@preserve") || HEADER_MARK.is_match(text);
+            let in_header = header && (c.is_block() || line_header(program, i, src));
+            if let (true, Some(caps)) = (in_header, BANNER_NAME.captures(text)) {
+                // `/*!\n * Chart.js\n * http://chartjs.org/\n * Version: 2.1.3`: the version on a
+                // later line of the banner that names the library.
+                // `@license React` above `react-dom.development.js`: the build file names the package
+                let mut name = canonical(&caps[1]);
+                if let Some(f) = BANNER_FILE.captures(text) {
+                    let file = canonical(&f[1]);
+                    if file.starts_with(&name) {
+                        name = file;
+                    }
+                }
+                match version_line(text) {
+                    Some((v, off, false)) => banners.push((name, v, c.span.start as usize + off)),
+                    _ => named.push((name, c.span.start as usize)),
+                }
+            } else if let Some((v, off, _)) = version_line(text).filter(|l| in_header || l.2).filter(|_| GENERIC_BANNER.captures(text).is_none()) {
+                header_versions.push((c.span.start as usize, c.span.end as usize, v, c.span.start as usize + off));
+            } else if let (true, Some(caps)) = (in_header, GENERIC_BANNER.captures(text)) {
+                // Any other library's banner: its name and version, by format.
+                let raw = caps.get(1).or_else(|| caps.get(2)).map_or("", |m| m.as_str());
+                if let Some(name) = generic_name(raw) {
+                    let at = c.span.start as usize + caps.get(3).map_or(0, |m| m.start());
+                    if !BANNER_NAMES.iter().any(|(_, n)| *n == name) {
+                        generic_names.insert(name.clone());
+                    }
+                    banners.push((name, caps[3].to_string(), at));
+                }
+            }
+        }
         if let Some(caps) = BANNER.captures(text) {
             if c.is_line() && !line_header(program, i, src) {
                 continue;
@@ -429,36 +983,45 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
                     name = file;
                 }
             }
-            banner.entry(name).or_insert_with(|| caps[2].to_string());
+            let at = c.span.start as usize + caps.get(2).map_or(0, |m| m.start());
+            banners.push((name, caps[2].to_string(), at));
         }
     }
 
     // 3. AST version constants.
-    let mut v = ConstVisitor { b, found: Vec::new(), three_revision: None };
+    let mut v = ConstVisitor { b, found: Vec::new(), resolved: Vec::new(), three_revision: None };
     v.visit_program(program);
-    let three_revision = v.three_revision.clone().or_else(|| THREE_REVISION.captures(src).map(|c| c[1].to_string()));
-    let consts: BTreeMap<String, (String, String)> =
-        v.found.into_iter().map(|(n, ver, ev)| (n, (ver, ev))).collect();
+    let three_revision: Option<(String, Option<usize>)> = v
+        .three_revision
+        .clone()
+        .or_else(|| THREE_REVISION.captures(src).map(|c| (c[1].to_string(), c.get(1).map(|m| m.start()))));
+    let consts = v.found;
+    let resolved = v.resolved;
 
     // Version candidates for fingerprinted libraries: assignments to a learned version name,
     // nearest to the library's anchors.
-    let (candidates, literals): (Vec<(String, String, usize)>, Vec<(String, usize)>) = if present.is_empty() {
+    // (name, version, offset, object the name is set on)
+    type Cand = (String, String, usize, Option<String>);
+    let (candidates, literals): (Vec<Cand>, Vec<(String, usize)>) = if present.is_empty() && named.is_empty() {
         (Vec::new(), Vec::new())
     } else {
         (
             VERSION_ASSIGN
                 .captures_iter(src)
-                .map(|c| (c[1].to_string(), c[2].to_string(), c.get(2).map_or(0, |m| m.start())))
+                .map(|c| (c[2].to_string(), c[3].to_string(), c.get(3).map_or(0, |m| m.start()), c.get(1).map(|m| m.as_str().to_string())))
                 .chain(VERSION_GETTER.captures_iter(src).filter_map(|c| {
                     let k = c.get(1).or_else(|| c.get(2))?.as_str().to_string();
-                    Some((k, c[3].to_string(), c.get(3).map_or(0, |m| m.start())))
+                    Some((k, c[3].to_string(), c.get(3).map_or(0, |m| m.start()), None))
                 }))
+                // the version literal where it is unique, else the assignment
+                .chain(resolved.iter().map(|(k, ver, at, o)| (k.clone(), ver.clone(), unique_literal(src, ver).unwrap_or(*at), o.clone())))
                 .collect(),
             SEMVER_LIT.captures_iter(src).map(|c| (c[1].to_string(), c.get(1).map_or(0, |m| m.start()))).collect(),
         )
     };
-    // Version phrases ("tinymce version 7.1.2") found in the file, per library.
-    let mut phrase_hits: HashMap<usize, Vec<(String, usize)>> = HashMap::new();
+    // Version phrases ("tinymce version 7.1.2") found in the file, per library: (version,
+    // phrase offset, version offset).
+    let mut phrase_hits: HashMap<usize, Vec<(String, usize, usize)>> = HashMap::new();
     if !present.is_empty() {
         let word = |b: Option<&u8>| b.is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$');
         for m in db.phrases.find_overlapping_iter(src) {
@@ -472,7 +1035,8 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
             let tail = &src[m.end()..];
             let tail = &tail[..tail.char_indices().nth(80).map_or(tail.len(), |(i, _)| i)];
             if let Some(c) = AFTER_PHRASE.captures(tail) {
-                phrase_hits.entry(db.phrase_owner[m.pattern().as_usize()]).or_default().push((c[1].to_string(), m.start()));
+                let at = m.end() + c.get(1).map_or(0, |g| g.start());
+                phrase_hits.entry(db.phrase_owner[m.pattern().as_usize()]).or_default().push((c[1].to_string(), m.start(), at));
             }
         }
     }
@@ -494,6 +1058,30 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
             Some((*lib, *c.first()?, *c.last()?))
         })
         .collect();
+    // A library found inside the code of a detected package that bundles it (axios inside an SDK
+    // build) is part of that package: its core lies within the container's (5 % margin), and the
+    // container's core reaches beyond it (a container known only by strings inside this
+    // library's code says nothing).
+    let span_of = |lib: usize| spans.iter().find(|s| s.0 == lib).map(|&(_, a, b)| (a, b));
+    // The mirror case first: a bundler whose evidence lies entirely inside the code of a library
+    // it bundles (strings of that library's releases outside the bundler's training) is not there.
+    // (Curated libraries were validated by hand and are never hollow.)
+    // The included library's whole extent (first to last anchor) counts: in a development build
+    // its anchors are far apart and its densest run is short.
+    let extents: HashMap<usize, (usize, usize)> =
+        present.iter().filter_map(|p| Some((p.0, (*p.2.first()?, *p.2.last()?)))).collect();
+    let extent_of = |lib: usize| extents.get(&lib).copied();
+    let hollow = |lib: usize| {
+        db.fps[lib].source != "curated" && span_of(lib).is_some_and(|(ca, cb)| {
+            db.contains[lib].iter().chain(REL.holds.get(&lib).into_iter().flatten()).any(|&b| extent_of(b).is_some_and(|(a, b2)| {
+                let m = (b2 - a) / 20;
+                ca >= a.saturating_sub(m) && cb <= b2 + m
+            }))
+        })
+    };
+    // (A library inside the code of a detected package that includes it is reported as part of
+    // that package: `nest`, once every finding has its evidence.)
+    let present: Vec<(usize, usize, Vec<usize>)> = present.into_iter().filter(|(lib, _, _)| !hollow(*lib)).collect();
     let inside = |lib: usize, p: usize| spans.iter().any(|&(l, a, b)| l == lib && a <= p && p <= b);
     let foreign = |lib: usize, p: usize| !inside(lib, p) && spans.iter().any(|&(l, a, b)| l != lib && a <= p && p <= b);
     for (lib, n, positions) in present {
@@ -503,52 +1091,797 @@ pub fn find(program: &Program, src: &str, b: &Bindings, release_db: Option<&crat
             let i = positions.partition_point(|&x| x < p);
             [i.checked_sub(1), Some(i)].into_iter().flatten().filter_map(|j| positions.get(j)).map(|&x| x.abs_diff(p)).min()
         };
-        let close = |p: usize| near(p).is_some_and(|d| d <= fp.version_max_distance) && !foreign(lib, p);
+        let own = spans.iter().find(|s| s.0 == lib).map(|&(_, a, b)| (a, b));
+        // Distances were learned on minified builds; pretty-printed code (indentation, long names,
+        // comments) spreads the same code over about four times the bytes.
+        let stretch = own.map_or(1, |(a, b)| {
+            let lines = src.as_bytes()[a..b].iter().filter(|&&c| c == b'\n').count();
+            if b > a && lines * 1024 / (b - a) >= 8 { 4 } else { 1 }
+        });
+        let close = |p: usize| near(p).is_some_and(|d| d <= fp.version_max_distance * stretch) && !foreign(lib, p);
+        // A version line in the header comment before the library's code, for libraries whose
+        // builds state their version that way: the nearest such comment before its core, with no
+        // other library's code in between and not inside another library.
+        let by_header = own.filter(|_| fp.version_header).and_then(|(a, _)| {
+            header_versions
+                .iter()
+                .filter(|h| h.1 <= a && !spans.iter().any(|&(l, a2, b2)| l != lib && ((h.1 <= a2 && a2 < a) || (a2 <= h.0 && h.0 <= b2))))
+                .max_by_key(|h| h.1)
+        });
         // inside its own extent first, then nearest
         let rank = |p: usize| (!inside(lib, p), near(p).unwrap_or(usize::MAX));
+        // `Sortable.version = "0.7.1"`: set on an object named after the library, the version
+        // attributes itself, wherever it sits in a bundle of several libraries.
+        let lib_norm = name_norm(&name);
+        let self_named = |o: &Option<String>| o.as_deref().is_some_and(|o| o.len() >= 3 && name_norm(o) == lib_norm);
         let by_key = candidates
             .iter()
-            .filter(|(k, _, p)| fp.version_keys.iter().any(|vk| vk == k) && close(*p))
-            .min_by_key(|(_, _, p)| rank(*p));
+            // names differ in case across a library's history (axios 0.x `version`, 1.x `VERSION`)
+            .filter(|(k, _, p, o)| fp.version_keys.iter().any(|vk| vk.eq_ignore_ascii_case(k)) && (close(*p) || self_named(o)))
+            // a name that says "version" before other learned names (`zrender: "5.4.4"` in an
+            // ECharts build is a dependency's version)
+            .min_by_key(|(k, _, p, o)| (!self_named(o), !k.to_ascii_lowercase().contains("version"), rank(*p)))
+            .map(|(k, v, p, _)| (k, v, p));
         let by_phrase = phrase_hits
             .get(&lib)
-            .and_then(|hits| hits.iter().filter(|(_, p)| !foreign(lib, *p)).min_by_key(|(_, p)| rank(*p)));
-        let (version, how) = if let Some(v) = banner.get(&name) {
-            (v.clone(), "banner comment".to_string())
-        } else if let Some((v, ev)) = consts.get(&name) {
-            (v.clone(), ev.clone())
-        } else if let (Some(r), "three") = (&three_revision, name.as_str()) {
-            (format!("0.{r}.0"), "REVISION constant".to_string())
-        } else if let Some((v, _)) = by_phrase {
-            (v.clone(), "version phrase".to_string())
-        } else if let Some((k, v, _)) = by_key {
-            (v.clone(), format!("version constant `{k}`"))
-        } else if let Some((v, _)) =
-            literals.iter().filter(|(_, p)| fp.version_nearest && close(*p)).min_by_key(|(_, p)| rank(*p))
-        {
-            (v.clone(), "version literal nearest to its fingerprint".to_string())
+            .and_then(|hits| hits.iter().filter(|(_, p, _)| !foreign(lib, *p)).min_by_key(|(_, p, _)| rank(*p)));
+        let nearest = literals.iter().filter(|(_, p)| fp.version_nearest && close(*p)).min_by_key(|(_, p)| rank(*p));
+        let e = entries.entry(name.clone()).or_default();
+        e.positions.extend(positions.iter().copied());
+        e.identity = Some(if by_functions.contains(&lib) {
+            e.basis.insert("function-fingerprint");
+            format!("function fingerprints ({n} of {})", db.fn_count[lib])
         } else {
-            ("unknown".to_string(), "no version found".to_string())
-        };
-        found.insert(name, (version, format!("fingerprint ({n} anchors); version: {how}")));
+            e.basis.insert("fingerprint");
+            e.anchor_hits = n;
+            format!("fingerprint ({n} anchors)")
+        });
+        if !fp.version_phrases.is_empty() || fp.version_header {
+            e.applicable.insert(Detector::VersionPhrase);
+        }
+        if !fp.version_keys.is_empty() {
+            e.applicable.insert(Detector::VersionAssignment);
+        }
+        if fp.version_nearest {
+            e.applicable.insert(Detector::NearestLiteral);
+        }
+        if let Some((v, _, at)) = by_phrase {
+            e.add(Detector::VersionPhrase, v.clone(), Some(*at), "", Attribution::Probable, "version phrase".into());
+        }
+        if let Some((_, _, v, at)) = by_header {
+            e.add(Detector::VersionPhrase, v.clone(), Some(*at), "", Attribution::Probable, "version line in the header comment before its code".into());
+        }
+        if let Some((k, v, at)) = by_key {
+            e.add(Detector::VersionAssignment, v.clone(), Some(*at), "", Attribution::Probable, format!("version constant `{k}`"));
+        }
+        if let Some((v, at)) = nearest {
+            e.add(Detector::NearestLiteral, v.clone(), Some(*at), "", Attribution::Weak, "version literal nearest to its fingerprint".into());
+        }
     }
-    for (name, (version, ev)) in consts {
-        found.entry(name).or_insert((version, ev));
+    for (name, version, at) in banners {
+        let e = entries.entry(name).or_default();
+        e.positions.push(at);
+        e.add(Detector::Banner, version, Some(at), "", Attribution::Verified, "banner comment".into());
     }
-    for (name, version) in banner {
-        found.entry(name).or_insert((version, "banner comment".into()));
+    for (name, at) in named {
+        let norm = name_norm(&name);
+        // `Sortable.version = "0.7.1"` under a version-less licence banner: a version set on an
+        // object named after the library, when there is exactly one such version
+        let own: Vec<&Cand> = candidates
+            .iter()
+            .filter(|(k, _, _, o)| matches!(k.as_str(), "version" | "VERSION") && o.as_deref().is_some_and(|o| o.len() >= 3 && name_norm(o) == norm))
+            .collect();
+        let e = entries.entry(name).or_default();
+        e.positions.push(at);
+        if e.identity.is_none() && e.obs.is_empty() {
+            e.identity = Some("licence banner without a version".into());
+            e.basis.insert("licence-banner");
+            e.applicable.insert(Detector::VersionAssignment);
+            let versions: BTreeSet<&str> = own.iter().map(|(_, v, _, _)| v.as_str()).collect();
+            if let ([(k, v, at, _), ..], 1) = (own.as_slice(), versions.len()) {
+                e.add(Detector::VersionAssignment, v.clone(), Some(*at), "", Attribution::Probable, format!("version constant `{k}` set on the library's object"));
+            }
+        }
     }
+    for (name, version, label, at) in consts {
+        let at = at.or_else(|| unique_literal(src, &version));
+        let fallback = format!("ast:{label}");
+        entries.entry(name).or_default().add(Detector::AstConstant, version, at, &fallback, Attribution::Verified, label);
+    }
+    if let (Some((r, at)), Some(e)) = (&three_revision, entries.get_mut("three")) {
+        e.add(Detector::RevisionConstant, format!("0.{r}.0"), *at, "revision", Attribution::Verified, "REVISION constant".into());
+    }
+    for (name, e) in entries.iter_mut() {
+        e.applicable.insert(Detector::Banner);
+        if name == "jquery" || name == "angular" {
+            e.applicable.insert(Detector::AstConstant);
+        }
+        if name == "three" {
+            e.applicable.insert(Detector::RevisionConstant);
+        }
+    }
+    // 4a. Version database: the releases whose function and string features fit the library's
+    // code best; ties and near-ties are all candidates, and too little evidence gives nothing.
+    if let Some(vdb) = version_db {
+        version_db_observations(&feats, vdb, &spans, &mut entries);
+    }
+    // 4b. Optional string release database (older format): one more observation (its whole tie
+    // set), never an override. It also identifies a library the fingerprints missed, on strong
+    // evidence only.
     if let Some(rdb) = release_db {
         let (lits, segs) = db_features(src);
-        apply_release_db(&mut found, rdb.scan(lits, segs, version_features(src)));
+        for (name, m) in rdb.scan(lits, segs, version_features(src)) {
+            if m.found < 3 || m.releases.is_empty() {
+                continue;
+            }
+            let strong = m.found >= 8 && m.coverage >= 0.5 && m.foreign == 0;
+            if !entries.contains_key(&name) && !strong {
+                continue;
+            }
+            let attribution = if m.foreign == 0 && m.coverage >= 0.5 { Attribution::Probable } else { Attribution::Weak };
+            let e = entries.entry(name).or_default();
+            e.obs.push(Observation {
+                detector: Detector::ReleaseDb,
+                candidates: m.releases.clone(),
+                provenance: "release_db".into(),
+                span: None,
+                attribution,
+                label: release_db_label(&m),
+            });
+        }
+        for e in entries.values_mut() {
+            e.applicable.insert(Detector::ReleaseDb);
+        }
     }
-    found
-        .into_iter()
-        .map(|(name, (version, evidence))| {
-            let advisories = advisories(&name, &version);
-            Library { name, version, evidence, advisories, advisories_from: "built-in".into() }
+    for (name, e) in entries.iter_mut() {
+        // a name a fingerprint or the curated table confirms is verified
+        e.unverified_name = generic_names.contains(name)
+            && e.identity.is_none()
+            && !db.names.iter().any(|n| n == name)
+            && !BANNER_NAMES.iter().any(|(_, c)| c == name);
+    }
+    // A banner that names an indexed package whose code the file does not have — its anchors
+    // absent and the version database matching fewer than its minimum of that package's
+    // release-specific features (enough of them recorded to tell) — directly before another
+    // library's code is a foreign banner (a header pasted over another library): it is not
+    // evidence of that package, and the library it heads says so.
+    if let Some(vdb) = version_db {
+        let foreign: Vec<(String, String)> = entries
+            .iter()
+            .filter(|(n, e)| {
+                e.identity.is_none()
+                    && e.db_fit.is_none()
+                    && db.by_name.contains_key(*n)
+                    && e.obs.iter().all(|o| o.detector == Detector::Banner)
+                    // a release npm has, no older than the oldest recorded one, among releases
+                    // recorded well enough to show its code
+                    && vdb.shard(n).is_some_and(|sh| {
+                        let first = sh.releases.first().and_then(|r| parse_version(r));
+                        sh.counts.iter().copied().max().unwrap_or(0) >= 40
+                            && e.obs.iter().all(|o| {
+                                o.candidates.first().is_some_and(|v| sh.all.contains(v) && first.is_some_and(|f| parse_version(v).is_some_and(|x| x >= f)))
+                            })
+                    })
+            })
+            .filter_map(|(n, e)| {
+                // the code after the banner: the identified library whose evidence comes next
+                // (or around it), with no other finding's evidence in between
+                let at = *e.positions.iter().min()?;
+                let (host, (start, _)) = entries
+                    .iter()
+                    .filter(|(m, f)| *m != n && f.identity.is_some())
+                    .filter_map(|(m, f)| Some((m, extent(f)?)))
+                    .filter(|(_, (_, b))| *b >= at)
+                    .min_by_key(|(_, (a, _))| *a)?;
+                let between = entries.iter().any(|(m, f)| m != n && m != host && f.positions.iter().any(|&p| at < p && p < start));
+                (!between).then(|| (n.clone(), host.clone()))
+            })
+            .collect();
+        for (n, host) in foreign {
+            if let Some(e) = entries.remove(&n) {
+                let v = e.obs.first().and_then(|o| o.candidates.first()).cloned().unwrap_or_default();
+                if let Some(h) = entries.get_mut(&host) {
+                    h.notes.push(format!("a banner naming {n} {v} heads its code, but {n}'s code is not in the file (no anchors, no release-specific features): a foreign banner"));
+                }
+            }
+        }
+    }
+    // `JSINTEL_LIBS_FLAT=1`: every finding as found (the relations builder reads them so)
+    let (top, mut nested) = if *LIBS_FLAT { (entries, BTreeMap::new()) } else { nest(promote_lockstep(entries)) };
+    let mut out = Vec::new();
+    for (name, e) in top {
+        let kids: Vec<Library> = nested
+            .remove(&name)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|(n, e)| split_instances(e).into_iter().map(move |e| (n.clone(), e)))
+            .map(|(n, e)| library(n, e, policy))
+            .collect();
+        let mut libs: Vec<Library> = split_instances(e).into_iter().map(|e| library(name.clone(), e, policy)).collect();
+        if let Some(first) = libs.first_mut() {
+            first.includes = kids;
+        }
+        out.extend(libs);
+    }
+    out
+}
+
+/// Packages released in lockstep with an umbrella package (`vue` pins `@vue/runtime-core`,
+/// `@vue/reactivity` … at its own version in every release) are that package's code: their
+/// findings join the umbrella's. Their version-database fits describe one release, so the
+/// candidate sets are intersected (the best-supported one alone when they share none).
+fn promote_lockstep(mut entries: BTreeMap<String, Entry>) -> BTreeMap<String, Entry> {
+    let mut by_root: BTreeMap<String, Vec<(String, Entry)>> = BTreeMap::new();
+    // a component that another detected package (not of the same umbrella) holds is that
+    // package's (Alpine.js bundles `@vue/reactivity`)
+    let parts: Vec<(String, String)> = entries
+        .keys()
+        .filter_map(|n| {
+            let root = REL.part_of.get(n)?.clone();
+            let held = entries.keys().any(|y| *y != root && REL.part_of.get(y) != Some(&root) && holds(&entries, y, n));
+            (root != *n && !held).then(|| (n.clone(), root))
         })
-        .collect()
+        .collect();
+    for (name, root) in parts {
+        if let Some(p) = entries.remove(&name) {
+            by_root.entry(root).or_default().push((name, p));
+        }
+    }
+    for (root, parts) in by_root {
+        let how = |p: &Entry| match &p.identity {
+            Some(id) => id.clone(),
+            None if p.obs.iter().any(|o| o.detector == Detector::Banner) => "banner comment".into(),
+            None => "identified".into(),
+        };
+        let list: Vec<String> = parts.iter().map(|(n, p)| format!("{n} ({})", how(p))).collect();
+        let r = entries.entry(root).or_default();
+        r.identity = Some(match r.identity.take() {
+            Some(id) => format!("{id}; with the packages it releases in lockstep: {}", list.join(", ")),
+            None => format!("the packages it releases in lockstep: {}", list.join(", ")),
+        });
+        let mut dbs: Vec<Observation> = Vec::new();
+        r.obs.retain(|o| {
+            let keep = o.detector != Detector::ReleaseDb;
+            if !keep {
+                dbs.push(o.clone());
+            }
+            keep
+        });
+        r.basis.insert("lockstep");
+        for (n, p) in parts {
+            r.basis.extend(p.basis.iter().copied());
+            r.anchor_hits = r.anchor_hits.max(p.anchor_hits);
+            r.positions.extend(p.positions);
+            r.applicable.extend(p.applicable);
+            if r.db_fit.as_ref().map_or(0, |f| f.matched) < p.db_fit.as_ref().map_or(0, |f| f.matched) {
+                r.db_fit = p.db_fit;
+            }
+            for mut o in p.obs {
+                o.label = format!("{n}: {}", o.label);
+                if o.detector == Detector::ReleaseDb {
+                    dbs.push(o);
+                } else {
+                    r.obs.push(o);
+                }
+            }
+        }
+        match dbs.len() {
+            0 => {}
+            1 => r.obs.extend(dbs),
+            _ => {
+                let common: Vec<String> = dbs[0].candidates.iter().filter(|v| dbs[1..].iter().all(|o| o.candidates.contains(v))).cloned().collect();
+                if common.is_empty() {
+                    // no release fits every package: the best-supported fit alone
+                    let best = dbs.iter().max_by_key(|o| (o.attribution == Attribution::Probable, std::cmp::Reverse(o.candidates.len()))).cloned();
+                    r.obs.extend(best);
+                } else {
+                    let range = match common.as_slice() {
+                        [one] => one.clone(),
+                        [first, .., last] => format!("{first} to {last} ({} releases)", common.len()),
+                        [] => unreachable!(),
+                    };
+                    let probable = dbs.iter().any(|o| o.attribution == Attribution::Probable && o.candidates == common);
+                    r.obs.push(Observation {
+                        detector: Detector::ReleaseDb,
+                        candidates: common,
+                        provenance: "version_db".into(),
+                        span: None,
+                        attribution: if probable { Attribution::Probable } else { Attribution::Weak },
+                        label: format!(
+                            "version database: {range}, the releases every lockstep package fits ({})",
+                            dbs.iter().map(|o| o.label.clone()).collect::<Vec<_>>().join("; ")
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    entries
+}
+
+fn extent(e: &Entry) -> Option<(usize, usize)> {
+    Some((*e.positions.iter().min()?, *e.positions.iter().max()?))
+}
+
+fn extent_len(e: &Entry) -> usize {
+    extent(e).map_or(0, |(a, b)| b - a)
+}
+
+/// Whether finding `y` holds finding `x` (see `nest`): `y`'s package includes `x`'s and `x` is
+/// inside or next to `y`'s code, or `x` is a name only a banner gives inside `y`'s code; of two
+/// findings that each include the other (a fork and its original) only the more popular holds.
+fn holds(entries: &BTreeMap<String, Entry>, y: &String, x: &String) -> bool {
+    let db = &*DB;
+    if x == y {
+        return false;
+    }
+    // curated first, then by popularity rank; of two equally ranked packages (two curated
+    // libraries sharing code, react and react-dom) neither holds the other
+    let popularity = |n: &String| db.by_name.get(n).map_or(u32::MAX, |&i| if db.fps[i].source == "curated" { 0 } else { db.fps[i].rank.unwrap_or(u32::MAX - 1) });
+    let includes = |n: &str| REL.includes.get(n);
+    let carries = |n: &str| REL.carries.get(n);
+    let (ex, ey) = (extent(&entries[x]), extent(&entries[y]));
+    let inside = matches!((ex, ey), (Some((a, b)), Some((ya, yb))) if ya <= a && b <= yb);
+    // within its code give or take a tenth of it (at least 4 kB): a component's banner before
+    // the includer's first anchor, a plugin after its last
+    let within = matches!((ex, ey), (Some((a, b)), Some((ya, yb))) if {
+        let slack = ((yb - ya) / 10).max(4_096);
+        ya.saturating_sub(slack) <= a && b <= yb + slack
+    });
+    // A name only a banner gives (no known package has it) inside a known library's code is a
+    // component that library's build carries (select2's AMD loader, video.js's vtt.js):
+    // measured, such names are rarely libraries of their own (4 % on the development benchmark).
+    let unverified_inside = entries[x].unverified_name && !entries[y].unverified_name && inside;
+    // what its own builds carry: only within its code (a library whose strings it shares, react
+    // next to react-dom, has code of its own outside)
+    let carried = within && carries(y).is_some_and(|s| s.contains(&name_norm(x)));
+    // a dependency of the releases the code can be: any version the evidence names for `y` (or
+    // any release, without version evidence) within the releases that declare it
+    let versions: Vec<(u32, u32, u32)> = entries[y].obs.iter().flat_map(|o| &o.candidates).filter_map(|v| parse_version(v)).collect();
+    let declared = includes(y).and_then(|s| s.get(&name_norm(x))).is_some_and(|r| match r {
+        Some((a, b)) if !versions.is_empty() => versions.iter().any(|v| a <= v && v <= b),
+        _ => true,
+    });
+    let included = declared
+        && match (ex, ey) {
+            (Some((a, b)), Some((ya, yb))) => {
+                let w = ((yb - ya) / 2).max(20_000);
+                a <= yb + w && ya.saturating_sub(w) <= b
+            }
+            // no location to tell a separate copy by
+            _ => true,
+        };
+    // aliases (one code base under two names, `group`) found on the same code: the more popular
+    // name holds the other
+    let alias = db.by_name.get(x).is_some_and(|&i| db.fps[i].group.iter().any(|g| g == y))
+        && matches!((ex, ey), (Some((a, b)), Some((ya, yb))) if a <= yb && ya <= b);
+    if alias {
+        return popularity(y) < popularity(x);
+    }
+    let ny = name_norm(y);
+    let mutual = includes(x).is_some_and(|s| s.contains_key(&ny)) || carries(x).is_some_and(|s| s.contains(&ny));
+    // of two that each include the other, the one with code of its own (anchors) holds a
+    // banner-only one; otherwise the more popular
+    let code = |n: &String| entries[n].basis.contains("fingerprint") || entries[n].basis.contains("function-fingerprint");
+    let wins = match (code(y), code(x)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => popularity(y) < popularity(x),
+    };
+    (unverified_inside || carried || included) && (!mutual || wins)
+}
+
+/// A finding inside (or next to) the code of another finding whose package includes it — a
+/// dependency its releases declare, or code its own published builds carry (select2's AMD
+/// loader, Materialize's Hammer.js) — is reported as part of that package, not as a separate
+/// inclusion; so is a name only a banner gives, inside a known library's code. "Next to": within
+/// half the includer's extent (at least 20 000 bytes) of it, where a bundler places a
+/// dependency. Returns the top-level findings and, per top-level finding, the findings it holds.
+#[allow(clippy::type_complexity)]
+fn nest(entries: BTreeMap<String, Entry>) -> (BTreeMap<String, Entry>, BTreeMap<String, Vec<(String, Entry)>>) {
+    let names: Vec<String> = entries.keys().cloned().collect();
+    if std::env::var("JSINTEL_DEBUG_NEST").is_ok() {
+        for (n, e) in &entries {
+            eprintln!("nest {n}: extent {:?} positions {}", extent(e), e.positions.len());
+        }
+    }
+    let mut parent: HashMap<String, String> = HashMap::new();
+    for x in &names {
+        let holder = names
+            .iter()
+            .filter(|y| holds(&entries, y, x))
+            .max_by_key(|y| (extent_len(&entries[*y]), std::cmp::Reverse((*y).clone())));
+        if let Some(y) = holder {
+            parent.insert(x.clone(), y.clone());
+        }
+    }
+    // each held finding goes to its outermost holder (a cycle keeps its members top-level)
+    let root = |x: &String| -> Option<String> {
+        let mut cur = parent.get(x)?;
+        for _ in 0..names.len() {
+            match parent.get(cur) {
+                Some(p) if p == x => return None,
+                Some(p) => cur = p,
+                None => return Some(cur.clone()),
+            }
+        }
+        None
+    };
+    let roots: HashMap<String, String> = names.iter().filter_map(|x| root(x).map(|r| (x.clone(), r))).collect();
+    let mut top = BTreeMap::new();
+    let mut held: BTreeMap<String, Vec<(String, Entry)>> = BTreeMap::new();
+    for (name, e) in entries {
+        match roots.get(&name) {
+            Some(r) => held.entry(r.clone()).or_default().push((name, e)),
+            None => {
+                top.insert(name, e);
+            }
+        }
+    }
+    (top, held)
+}
+
+/// Version-database observations for every identified library the database knows. A library's
+/// query is the
+/// features inside its code: its fingerprint core widened by a fifth (at least 20 000 bytes), or
+/// the whole file for a library without one, never features inside another library's core.
+fn version_db_observations(feats: &crate::fnfp::Features, vdb: &crate::vdb::VersionDb, spans: &[(usize, usize, usize)], entries: &mut BTreeMap<String, Entry>) {
+    let db = &*DB;
+    // Shared code first: a library whose code fits an alias's or fork's releases (same code base
+    // under another name) clearly better is that package.
+    let names: Vec<String> = entries.keys().cloned().collect();
+    for name in names {
+        let Some(&lib) = db.names.iter().position(|n| *n == name).as_ref() else { continue };
+        let fp = &db.fps[lib];
+        // aliases and forks only: bundling is decided by the container rules on the spans
+        let related: Vec<String> = fp.group.iter().filter(|r| **r != name && vdb.has(r) && !entries.contains_key(*r)).cloned().collect();
+        if related.is_empty() || !vdb.has(&name) {
+            continue;
+        }
+        let own = spans.iter().find(|s| s.0 == lib).map(|&(_, a, b)| (a, b));
+        let query = region_query(feats, own, spans, lib);
+        let score = |pkg: &str| vdb.shard(pkg).and_then(|s| s.attribute(&query, 0)).map_or(0i64, |f| f.matched as i64 - 2 * f.foreign as i64);
+        let mine = score(&name);
+        if let Some((best, other)) = related.iter().map(|r| (score(r), r)).max() {
+            if best >= mine + (mine / 4).max(10) {
+                let mut e = entries.remove(&name).expect("listed above");
+                e.identity = Some(format!(
+                    "{}; its code fits {other}'s releases better than {name}'s (version database: {best} against {mine})",
+                    e.identity.clone().unwrap_or_else(|| "identified".into())
+                ));
+                entries.insert(other.clone(), e);
+            }
+        }
+    }
+    let names: Vec<String> = entries.keys().filter(|n| vdb.has(n)).cloned().collect();
+    if names.is_empty() {
+        return;
+    }
+    for name in names {
+        let Some(shard) = vdb.shard(&name) else { continue };
+        if let Some(e) = entries.get_mut(&name) {
+            e.applicable.insert(Detector::ReleaseDb);
+        }
+        let lib = db.names.iter().position(|n| *n == name).unwrap_or(usize::MAX);
+        let own = spans.iter().find(|s| s.0 == lib).map(|&(_, a, b)| (a, b));
+        let located = region_features(feats, own, spans, lib);
+        let query: Vec<u64> = located.iter().map(|(h, _)| *h).collect();
+        // Build differences make a few features miss: releases within 2 % of the best fit (at
+        // least one feature) are candidates too (`JSINTEL_VDB_TOLERANCE`, per mille, for
+        // experiments).
+        let Some((foreign_all, _)) = shard.foreign_counts(&query) else { continue };
+        let Some(probe) = shard.attribute(&query, 0) else { continue };
+        let tolerance = (probe.matched * *VDB_TOLERANCE_PERMILLE).div_ceil(1000).max(1);
+        let Some(fit) = shard.attribute(&query, tolerance) else { continue };
+        let range = match fit.candidates.as_slice() {
+            [one] => one.clone(),
+            [first, .., last] => format!("{first} to {last} ({} releases fit equally)", fit.candidates.len()),
+            [] => continue,
+        };
+        let attribution = if fit.candidates.len() == 1 && fit.foreign * 20 <= fit.matched { Attribution::Probable } else { Attribution::Weak };
+        let e = entries.get_mut(&name).expect("listed above");
+        // A library known by its banner alone has no anchors to locate its code: the densest run
+        // of the features its releases record is where its code is.
+        if !e.basis.contains("fingerprint") && !e.basis.contains("function-fingerprint") {
+            let mut at: Vec<usize> = located.iter().filter(|(h, _)| shard.has_feature(*h)).map(|(_, p)| *p as usize).collect();
+            at.sort_unstable();
+            let c = core(&at, 20_000);
+            if c.len() >= crate::vdb::MIN_MATCHED {
+                e.positions.extend([c[0], c[c.len() - 1]]);
+            }
+        }
+        let richest = shard.counts.iter().copied().max().unwrap_or(0);
+        let thin = shard.releases.iter().zip(&shard.counts).filter(|(_, c)| **c * 4 < richest).map(|(v, _)| v.clone()).collect();
+        if std::env::var("JSINTEL_DEBUG_VDB").is_ok() {
+            let v: Vec<String> = shard.releases.iter().zip(&foreign_all).zip(&shard.counts).map(|((r, f), c)| format!("{r}:{f}/{c}")).collect();
+            eprintln!("vdb {name}: matched {} best {} | {}", fit.matched, fit.foreign, v.join(" "));
+        }
+        e.db_fit = Some(DbFit {
+            lacks: shard.releases.iter().cloned().zip(foreign_all).collect(),
+            best: fit.foreign,
+            matched: fit.matched,
+            thin,
+            all: shard.all.iter().cloned().collect(),
+        });
+        if e.identity.is_none() && fit.matched >= 4 * crate::vdb::MIN_MATCHED {
+            // code that fits the package's releases confirms a name a banner gave
+            e.identity = Some(format!("version database ({} of its release-specific features)", fit.matched));
+            e.basis.insert("version-db");
+        }
+        e.obs.push(Observation {
+            detector: Detector::ReleaseDb,
+            candidates: fit.candidates.clone(),
+            provenance: "version_db".into(),
+            span: None,
+            attribution,
+            label: format!(
+                "version database: {range}; {} release-specific features matched, {} missing in the best fit",
+                fit.matched, fit.foreign
+            ),
+        });
+    }
+}
+
+static LIBS_FLAT: LazyLock<bool> = LazyLock::new(|| std::env::var("JSINTEL_LIBS_FLAT").is_ok_and(|v| v == "1"));
+
+/// `JSINTEL_VDB_REGION=file`: query the whole file (experiment).
+static VDB_WHOLE_FILE: LazyLock<bool> = LazyLock::new(|| std::env::var("JSINTEL_VDB_REGION").is_ok_and(|v| v == "file"));
+
+static VDB_TOLERANCE_PERMILLE: LazyLock<usize> =
+    LazyLock::new(|| std::env::var("JSINTEL_VDB_TOLERANCE").ok().and_then(|v| v.parse().ok()).unwrap_or(20));
+
+/// The file's features inside a library's code: its fingerprint core widened by a fifth (at
+/// least 20 000 bytes), or the whole file without one, never inside another library's core.
+fn region_query(feats: &crate::fnfp::Features, own: Option<(usize, usize)>, spans: &[(usize, usize, usize)], lib: usize) -> Vec<u64> {
+    region_features(feats, own, spans, lib).into_iter().map(|(h, _)| h).collect()
+}
+
+/// The same features with their offsets.
+fn region_features(feats: &crate::fnfp::Features, own: Option<(usize, usize)>, spans: &[(usize, usize, usize)], lib: usize) -> Vec<(u64, u32)> {
+    if *VDB_WHOLE_FILE {
+        return feats.functions.iter().chain(&feats.strings).copied().collect();
+    }
+    let region = own.map(|(a, b)| {
+        let m = ((b - a) / 5).max(20_000);
+        (a.saturating_sub(m), b + m)
+    });
+    let in_own = |at: usize| own.is_some_and(|(a, b)| a <= at && at <= b);
+    let in_other = |at: usize| spans.iter().any(|&(l, a, b)| l != lib && a <= at && at <= b);
+    let keep = |at: u32| {
+        let at = at as usize;
+        region.is_none_or(|(a, b)| a <= at && at <= b) && (in_own(at) || !in_other(at))
+    };
+    feats.functions.iter().chain(&feats.strings).filter(|(_, at)| keep(*at)).copied().collect()
+}
+
+/// Two copies of one library in one bundle (two releases concatenated, a stale vendored copy
+/// next to the current one) each start with their own banner. When a library has banners with
+/// different versions, the file is cut at those banners and every located observation belongs
+/// to the copy whose banner precedes it; each copy whose evidence agrees on a version is
+/// reported as its own instance. Evidence before the first banner, and evidence without a
+/// location (the release database), stays with the whole file's entry only when no split is
+/// made. A disagreement *inside* one copy is still a conflict for the policy to decide.
+fn split_instances(e: Entry) -> Vec<Entry> {
+    let mut banners: Vec<(u32, &str)> = e
+        .obs
+        .iter()
+        .filter(|o| o.detector == Detector::Banner && o.candidates.len() == 1)
+        .filter_map(|o| o.span.map(|(s, _)| (s, o.candidates[0].as_str())))
+        .collect();
+    banners.sort_unstable();
+    banners.dedup_by(|a, b| a.1 == b.1 && a.0 == b.0);
+    let distinct: BTreeSet<&str> = banners.iter().map(|b| b.1).collect();
+    if distinct.len() < 2 {
+        return vec![e];
+    }
+    // Region i starts at banner i (a banner's own text is in its region).
+    let starts: Vec<u32> = banners.iter().map(|b| b.0).collect();
+    let region = |at: u32| starts.partition_point(|&s| s <= at).checked_sub(1);
+    let mut parts: Vec<Entry> = (0..starts.len())
+        .map(|_| Entry {
+            identity: e.identity.clone(),
+            obs: Vec::new(),
+            applicable: e.applicable.clone(),
+            unverified_name: e.unverified_name,
+            db_fit: None,
+            positions: e.positions.clone(),
+            notes: e.notes.clone(),
+            basis: e.basis.clone(),
+            anchor_hits: e.anchor_hits,
+        })
+        .collect();
+    for o in &e.obs {
+        if let Some(i) = o.span.and_then(|(s, _)| region(s)) {
+            parts[i].obs.push(o.clone());
+        }
+    }
+    // Neighbouring regions that agree (a banner repeated by a sub-module) are one copy.
+    let version_of = |p: &Entry| -> Option<String> {
+        let vs: BTreeSet<&String> = p.obs.iter().filter(|o| o.candidates.len() == 1).map(|o| &o.candidates[0]).collect();
+        (vs.len() == 1).then(|| vs.into_iter().next().unwrap().clone())
+    };
+    let mut merged: Vec<Entry> = Vec::new();
+    for p in parts {
+        match (merged.last_mut(), version_of(&p)) {
+            (Some(last), Some(v)) if version_of(last).as_deref() == Some(v.as_str()) => last.obs.extend(p.obs),
+            _ => merged.push(p),
+        }
+    }
+    merged.retain(|p| !p.obs.is_empty());
+    let consistent = merged.iter().filter(|p| version_of(p).is_some()).count();
+    if consistent < 2 {
+        return vec![e];
+    }
+    merged
+}
+
+fn release_db_label(m: &crate::libdb::Match) -> String {
+    let range = if m.releases.len() == 1 {
+        m.releases[0].clone()
+    } else {
+        format!("{} to {} ({} releases with the same strings)", m.releases[0], m.releases[m.releases.len() - 1], m.releases.len())
+    };
+    let split = if m.version_features > 0 { format!(" (tie split by {} version features)", m.version_features) } else { String::new() };
+    format!("release database: {range}{split}; {} of its strings found, {} foreign", m.found, m.foreign)
+}
+
+/// How often findings identified this way name a library that is really there, from the
+/// development benchmark's measurement (name precision by identity evidence on the dev and cal
+/// splits, `remediation/scripts/lib_identity_precision.py`): `high` ≥ 95 %, `medium` ≥ 80 %,
+/// `low` below. A level for the kind of evidence, not a probability for this finding.
+fn identity_confidence(basis: &BTreeSet<&'static str>, anchors: usize) -> &'static str {
+    let has = |k: &str| basis.contains(k);
+    if has("banner-unverified") {
+        return "low";
+    }
+    // measured on the final index (dev+cal, p8i): a banner with the package's string anchors
+    // 99.9–100 %, with function fingerprints only 90.0 %; 10 or more anchors alone 93.0 %, 5–9
+    // 70.3 %, under 5 47.6 %; function fingerprints alone 63.6 %; a known package's banner alone
+    // 77.1 %, with a database fit 87.8 %; a version-less licence banner 69.2 %; a name only a
+    // banner gives 8.6 %
+    let anchors_any = has("fingerprint");
+    match (has("banner"), anchors_any, has("function-fingerprint")) {
+        (true, true, _) => "high",
+        (true, false, true) => "medium",
+        (true, false, false) if has("version-db") => "medium",
+        (false, true, _) if anchors >= 10 => "medium",
+        _ => "low",
+    }
+}
+
+/// One library finding from its evidence: decision, evidence string, advisories.
+fn library(name: String, e: Entry, policy: &Policy) -> Library {
+    // A version that only proximity or a learned name ties to this library (a version constant,
+    // a phrase, the nearest literal) and that npm never published for it is another package's
+    // (zrender's version inside an ECharts build): set aside when the code has a database fit.
+    let mut set_aside: Vec<String> = Vec::new();
+    let obs: Vec<Observation> = match &e.db_fit {
+        Some(f) => e
+            .obs
+            .iter()
+            .filter(|o| {
+                let weak = matches!(o.detector, Detector::VersionPhrase | Detector::VersionAssignment | Detector::NearestLiteral);
+                let unpublished = o.candidates.len() == 1 && f.published(&o.candidates[0]) == Some(false);
+                if weak && unpublished {
+                    set_aside.push(format!("{} ({}) is not a published release of {name}: set aside", o.candidates[0], o.label));
+                }
+                !(weak && unpublished)
+            })
+            .cloned()
+            .collect(),
+        None => e.obs.clone(),
+    };
+    let mut d = fusion::decide(&obs, policy);
+    // A stated version whose release's features fit the code clearly worse than the best fit
+    // (it lacks at least max(10, a fifth of the matched features) more): the file's claim and its
+    // code disagree — a conflict, never a silent replacement. A release the database did not
+    // index is judged by its indexed neighbours.
+    if let (fusion::Status::Exact, Some(f), Some(v)) = (d.status, &e.db_fit, d.version.clone()) {
+        let decided_by_db = obs.iter().any(|o| o.detector == Detector::ReleaseDb && o.label == d.how);
+        let (best, matched) = (f.best, f.matched);
+        // The file states more than one version of it (two copies, a stale vendored one): the
+        // database's query holds both copies' code and cannot speak against either.
+        let stated: BTreeSet<&String> =
+            obs.iter().filter(|o| o.detector != Detector::ReleaseDb && o.candidates.len() == 1).map(|o| &o.candidates[0]).collect();
+        // only a release with enough recorded features can contradict, on enough evidence
+        if let Some(fx) = f.lacks(&v).filter(|_| !decided_by_db && matched >= 20 && stated.len() <= 1) {
+            if fx >= best + (matched / 5).max(10) {
+                let db = obs.iter().find(|o| o.provenance == "version_db");
+                let fits = db.map(|o| o.candidates.clone()).unwrap_or_default();
+                let which = if f.lacks.iter().any(|(r, _)| *r == v) {
+                    format!("release {v} lacks")
+                } else {
+                    format!("the indexed releases next to {v} (not indexed) lack at least")
+                };
+                d.how = format!(
+                    "conflicting evidence: {v} ({}) but its code fits {} better (version database: {which} {fx} of {matched} matching features, the best fit {best})",
+                    d.how,
+                    fits.join(" | ")
+                );
+                d.status = fusion::Status::Conflict;
+                d.version = None;
+                let mut cands = vec![fusion::Candidate { version: v, groups: 1, support_permille: None }];
+                cands.extend(fits.into_iter().map(|f| fusion::Candidate { version: f, groups: 1, support_permille: None }));
+                d.candidates = cands;
+            }
+        }
+    }
+    let mut evidence = match &e.identity {
+        Some(id) => format!("{id}; version: {}", d.how),
+        None => d.how.clone(),
+    };
+    for s in set_aside.iter().chain(&e.notes) {
+        evidence = format!("{evidence}; {s}");
+    }
+    // The release database's view is always stated, also when it did not decide.
+    if let Some(db) = e.obs.iter().find(|o| o.detector == Detector::ReleaseDb) {
+        if d.how != db.label {
+            evidence = format!("{evidence}; {}", db.label);
+        }
+    }
+    let version = d.version.clone().unwrap_or_else(|| "unknown".to_string());
+    let exact = d.status == fusion::Status::Exact;
+    let confirmed = if exact && !e.unverified_name { advisories(&name, &version) } else { vec![] };
+    if e.unverified_name {
+        evidence = format!("{evidence} (name as the banner writes it; not matched to a known package)");
+    }
+    // What would apply if a candidate is the real version: possible, not confirmed.
+    let mut possible_advisories: Vec<String> = Vec::new();
+    if !exact {
+        for c in &d.candidates {
+            for a in advisories(&name, &c.version) {
+                let line = format!("if {}: {a}", c.version);
+                if !possible_advisories.contains(&line) {
+                    possible_advisories.push(line);
+                }
+            }
+        }
+    }
+    let found: BTreeSet<Detector> = e.obs.iter().map(|o| o.detector).collect();
+    let mut basis = e.basis.clone();
+    if e.unverified_name {
+        basis.insert("banner-unverified");
+    } else if found.contains(&Detector::Banner) {
+        basis.insert("banner");
+    }
+    let confidence = identity_confidence(&basis, e.anchor_hits);
+    Library {
+        identity_basis: basis.iter().map(|b| b.to_string()).collect(),
+        identity_confidence: Some(confidence.to_string()),
+        advisories: confirmed,
+        advisories_from: "built-in".into(),
+        version_status: Some(d.status.name().to_string()),
+        version_policy: Some(policy.label()),
+        version_candidates: if d.candidates.len() > 1 || !exact {
+            d.candidates
+                .iter()
+                .map(|c| VersionCandidate { version: c.version.clone(), groups: c.groups, support_permille: c.support_permille })
+                .collect()
+        } else {
+            vec![]
+        },
+        version_evidence: e
+            .obs
+            .iter()
+            .map(|o| VersionEvidence {
+                detector: o.detector.name().into(),
+                family: o.detector.family().into(),
+                status: if o.candidates.len() == 1 { "candidate".into() } else { "ambiguous".into() },
+                candidates: o.candidates.clone(),
+                provenance: o.provenance.clone(),
+                attribution: o.attribution.name().into(),
+                span: o.span,
+                details: o.label.clone(),
+            })
+            .collect(),
+        version_abstained: e.applicable.difference(&found).map(|d| d.name().to_string()).collect(),
+        possible_advisories,
+        name_source: e.unverified_name.then(|| "banner-unverified".to_string()),
+        includes: vec![],
+        name,
+        version,
+        evidence,
+    }
 }
 
 /// String literals exactly as the release database was built (tools/libfp/build.py `STRING` and
@@ -623,36 +1956,6 @@ fn version_features(src: &str) -> std::collections::HashSet<u64> {
         }
     }
     out
-}
-
-/// The release database decides versions: the release whose strings fit the file best. A
-/// version the file states is kept when it is one of the best-fitting releases. It also
-/// identifies a library the fingerprints missed, on strong evidence only.
-fn apply_release_db(found: &mut BTreeMap<String, (String, String)>, matches: HashMap<String, crate::libdb::Match>) {
-    for (name, m) in matches {
-        if m.found < 3 || m.releases.is_empty() {
-            continue;
-        }
-        let range = if m.releases.len() == 1 {
-            m.releases[0].clone()
-        } else {
-            format!("{} to {} ({} releases with the same strings)", m.releases[0], m.releases[m.releases.len() - 1], m.releases.len())
-        };
-        let split = if m.version_features > 0 { format!(" (tie split by {} version features)", m.version_features) } else { String::new() };
-        let how = format!("release database: {range}{split}; {} of its strings found, {} foreign", m.found, m.foreign);
-        match found.get_mut(&name) {
-            Some((version, evidence)) => {
-                if !m.releases.iter().any(|r| r == version) {
-                    *version = m.releases[0].clone();
-                }
-                *evidence = format!("{evidence}; {how}");
-            }
-            None if m.found >= 8 && m.coverage >= 0.5 && m.foreign == 0 => {
-                found.insert(name, (m.releases[0].clone(), how));
-            }
-            None => {}
-        }
-    }
 }
 
 #[cfg(test)]

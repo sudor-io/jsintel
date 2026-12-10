@@ -129,17 +129,16 @@ pub fn diff(old: &Surface, new: &Surface) -> Vec<Item> {
                 out.push(Item { change: Change::Added, kind: "endpoint", item: k.clone(), detail: Some(detail.to_lowercase()) });
             }
             Some((_, oq, ob, oh)) => {
-                // New parameters on a known endpoint are worth a look, too.
-                let plus: Vec<String> = [
-                    joined("+query", &q.difference(oq).cloned().collect()),
-                    joined("+body", &b.difference(ob).cloned().collect()),
-                    joined("+headers", &h.difference(oh).cloned().collect()),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                if !plus.is_empty() {
-                    out.push(Item { change: Change::Changed, kind: "endpoint", item: k.clone(), detail: Some(plus.join(" ")) });
+                // Parameters added to or removed from a known endpoint (a rename shows as one
+                // of each). Removals matter as much as additions: a dropped CSRF header or an
+                // auth parameter that is no longer sent is a change to review.
+                let mut signed = Vec::new();
+                for (label, new_set, old_set) in [("query", q, oq), ("body", b, ob), ("headers", h, oh)] {
+                    signed.extend(joined(&format!("-{label}"), &old_set.difference(new_set).cloned().collect()));
+                    signed.extend(joined(&format!("+{label}"), &new_set.difference(old_set).cloned().collect()));
+                }
+                if !signed.is_empty() {
+                    out.push(Item { change: Change::Changed, kind: "endpoint", item: k.clone(), detail: Some(signed.join(" ")) });
                 }
             }
         }
@@ -258,5 +257,21 @@ mod tests {
         assert_eq!(lines, [r#"Changed GET /api/items/{} Some("+query=expand")"#]);
         assert_eq!(endpoint_key("https://h.test/"), "https://h.test");
         assert_eq!(endpoint_key("/"), "/");
+    }
+
+    #[test]
+    fn removed_and_renamed_parameters_are_changes() {
+        let one = |q: &str, b: &str, h: &str| {
+            surface(&format!(
+                r#"{{"file":"m.js","sha256":"a","bytes":1,"parse_errors":0,"secrets":[],"sourcemaps":[],"hosts":[],"dom_flows":[],"libraries":[],
+                   "endpoints":[{{"method":"POST","url":"/api/items","query_params":[{q}],"body_params":[{b}],"headers":[{h}],{EP}}}]}}"#
+            ))
+        };
+        let old = one(r#""page","sort""#, r#""name""#, r#""X-CSRF-Token""#);
+        // a query parameter removed, a body parameter renamed, a header dropped
+        let new = one(r#""page""#, r#""title""#, "");
+        let lines: Vec<String> = diff(&old, &new).iter().map(|i| format!("{:?} {} {:?}", i.change, i.item, i.detail)).collect();
+        assert_eq!(lines, [r#"Changed POST /api/items Some("-query=sort -body=name +body=title -headers=X-CSRF-Token")"#]);
+        assert!(diff(&new, &new).is_empty());
     }
 }

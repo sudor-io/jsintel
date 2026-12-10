@@ -65,6 +65,10 @@ pub enum SecretClass {
     /// The evidence does not say which: e.g. an `apiKey` of no known provider, or a value
     /// shaped like a UUID or hash in a credential-named slot.
     Unknown,
+    /// A value published in a provider's documentation (`AKIAIOSFODNN7EXAMPLE`, Stripe's docs
+    /// test key) or a credential shown in a documentation comment (`@example`, "e.g."): valid
+    /// syntax, nothing to rotate.
+    Example,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +150,10 @@ pub struct DomFlow {
 pub struct Library {
     pub name: String,
     pub version: String,
+    /// `banner-unverified` when the name is as a banner wrote it and matches no known package
+    /// (fingerprint table, curated names): shown, but never used to look advisories up.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub name_source: Option<String>,
     /// How it was identified (banner comment, version constant, …).
     pub evidence: String,
     /// Known advisories for this version.
@@ -155,6 +163,93 @@ pub struct Library {
     /// or "osv.dev".
     #[serde(default = "builtin")]
     pub advisories_from: String,
+    /// `exact`, `conflict` (evidence of equal standing disagrees), `ambiguous` (only an
+    /// indistinguishable candidate set is known) or `unknown`; `version` is "unknown" unless
+    /// exact. Schema 2; absent in 0.1 reports.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub version_status: Option<String>,
+    /// The version decision policy (`conservative`, or an experimental one).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub version_policy: Option<String>,
+    /// Every version some evidence supports, the decided one first (listed when there is more
+    /// than one, or no decision).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub version_candidates: Vec<VersionCandidate>,
+    /// Every version observation, for audit and later calibration.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub version_evidence: Vec<VersionEvidence>,
+    /// Detectors that apply to this library but found no version.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub version_abstained: Vec<String>,
+    /// Advisories of candidate versions when the version is not exact: what would apply if
+    /// that candidate is the real version. Not confirmed findings.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub possible_advisories: Vec<String>,
+    /// Packages found inside this library's code that are part of it: dependencies its
+    /// releases declare and code its own published builds carry (select2's bundled AMD loader,
+    /// ajv's `fast-uri`), reported here rather than as separate inclusions. Each is a full
+    /// finding (version, advisories).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub includes: Vec<Library>,
+    /// What identified the library: `banner` (a banner names a known package), `fingerprint`
+    /// (strings unique to it), `function-fingerprint`, `version-db` (code that fits its
+    /// releases), `lockstep` (packages it releases in lockstep), `licence-banner`,
+    /// `banner-unverified`, `sourcemap-path`.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub identity_basis: Vec<String>,
+    /// `high`, `medium` or `low`: how often findings identified this way named a library that was
+    /// really there, measured on the development benchmark (≥ 95 %, ≥ 80 %, below). A level for
+    /// the kind of evidence, not a probability for this finding.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub identity_confidence: Option<String>,
+}
+
+impl Library {
+    /// True unless the version is unknown or the decision was not exact. Reports saved by
+    /// 0.1 have no status: their version counts if it is not "unknown".
+    pub fn version_is_exact(&self) -> bool {
+        self.version != "unknown" && self.version_status.as_deref().is_none_or(|s| s == "exact")
+    }
+
+    /// This library and every package it includes, depth first.
+    pub fn with_included(&self) -> Vec<&Library> {
+        let mut out = vec![self];
+        for l in &self.includes {
+            out.extend(l.with_included());
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct VersionCandidate {
+    pub version: String,
+    /// Independent evidence groups supporting it (observations of one source fact count once).
+    pub groups: u32,
+    /// Normalized evidence support, per mille, for the experimental scoring policies. NOT a
+    /// probability of being correct (uncalibrated).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub support_permille: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct VersionEvidence {
+    /// banner, ast_constant, revision_constant, version_phrase, version_assignment,
+    /// nearest_literal, release_db.
+    pub detector: String,
+    /// explicit_comment, explicit_code, explicit_text, proximity, database.
+    pub family: String,
+    /// `candidate` (one version) or `ambiguous` (several, e.g. a database tie).
+    pub status: String,
+    pub candidates: Vec<String>,
+    /// The underlying source fact; observations with the same provenance are one group.
+    pub provenance: String,
+    /// verified, probable, weak.
+    pub attribution: String,
+    /// Byte span of the version text in the analysed (decoded) input.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub span: Option<(u32, u32)>,
+    pub details: String,
 }
 
 fn builtin() -> String {
@@ -195,4 +290,71 @@ pub struct Report {
     /// Set when the file was not analysed (too large, nested too deeply, …).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub skipped: Option<String>,
+    /// How the input was read and analysed: status, encoding, parse mode, limits and
+    /// diagnostics. Added in schema 2; absent in reports saved by 0.1.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub input: Option<InputInfo>,
+}
+
+impl Report {
+    /// Analysis status; reports saved by 0.1 have no `input` and count as complete unless
+    /// they were skipped.
+    pub fn status(&self) -> AnalysisStatus {
+        match &self.input {
+            Some(i) => i.status,
+            None if self.skipped.is_some() => AnalysisStatus::Skipped,
+            None => AnalysisStatus::Complete,
+        }
+    }
+}
+
+/// Whether an input was fully analysed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AnalysisStatus {
+    /// Decoded without loss and parsed without errors.
+    #[default]
+    Complete,
+    /// Analysed, but some of it may be missing: parse errors, lossy decoding, recovered
+    /// characters. Findings are usable; absence of a finding proves less.
+    Partial,
+    /// Not analysed (resource limit); no findings.
+    Skipped,
+    /// Could not be read or analysed at all.
+    Failed,
+}
+
+/// One machine-readable diagnostic about the input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    /// Stable identifier, e.g. `size-limit`, `nesting-limit`, `lossy-decoding`,
+    /// `nul-recovered`, `parse-errors`, `language-fallback`, `html-content`.
+    pub code: String,
+    pub message: String,
+}
+
+/// How an input was read and analysed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct InputInfo {
+    pub status: AnalysisStatus,
+    /// `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16be` (source encoding of the bytes read).
+    pub encoding: String,
+    /// Parse mode used: `javascript`, `jsx`, `typescript`, `tsx`, `html` (inline scripts),
+    /// `sfc` (Vue/Svelte script blocks); empty when nothing was parsed.
+    pub language: String,
+    /// Configured per-input size limit in bytes (raw and decoded size are both checked).
+    pub max_bytes: u64,
+    /// Configured bracket-nesting limit.
+    pub max_nesting: u64,
+    /// Measured bracket nesting (conservative: may over-count, never under-counts brackets
+    /// outside strings, comments and template text).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub nesting: Option<u64>,
+    /// Estimated depth of the deepest syntax-tree path, in bracket levels: bracket nesting plus
+    /// unbracketed operator/member/call/statement chains (a chain link counts a third of a level).
+    /// Inputs above the safety bound are skipped instead of exhausting the stack.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub expression_depth: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub diagnostics: Vec<Diagnostic>,
 }

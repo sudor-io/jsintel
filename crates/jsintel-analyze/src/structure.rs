@@ -37,6 +37,8 @@ pub struct StructureVisitor {
     done_routes: HashSet<u32>,
     /// The file is a Next.js build/SSG manifest.
     next_manifest: bool,
+    /// Paths of the enclosing JSX `<Route>` elements (nested routes are relative to them).
+    jsx_routes: Vec<String>,
 }
 
 impl StructureVisitor {
@@ -45,6 +47,7 @@ impl StructureVisitor {
             out: Structure::default(),
             done_routes: HashSet::new(),
             next_manifest: src.contains("__BUILD_MANIFEST") || src.contains("__SSG_MANIFEST"),
+            jsx_routes: Vec::new(),
         }
     }
 
@@ -248,7 +251,70 @@ fn is_route(s: &str) -> bool {
         && !s.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '\\'))
 }
 
+/// `Route`, `Router.Route`, `PrivateRoute` (not `Routes` or `Router`): the name of a JSX
+/// element that declares a route through its `path` attribute.
+fn jsx_route_name(name: &oxc_ast::ast::JSXElementName) -> bool {
+    use oxc_ast::ast::JSXElementName as N;
+    let last = match name {
+        N::Identifier(id) => id.name.to_string(),
+        N::IdentifierReference(id) => id.name.to_string(),
+        N::MemberExpression(m) => m.property.name.to_string(),
+        _ => return false,
+    };
+    last.ends_with("Route")
+}
+
+/// The string values of a JSX attribute: `path="/a"`, `path={"/a"}`, `path={["/a", "/b"]}`.
+fn jsx_attr_strings(el: &oxc_ast::ast::JSXOpeningElement, attr: &str) -> Option<Vec<String>> {
+    use oxc_ast::ast::{JSXAttributeItem, JSXAttributeName, JSXAttributeValue};
+    for item in &el.attributes {
+        let JSXAttributeItem::Attribute(a) = item else { continue };
+        let JSXAttributeName::Identifier(n) = &a.name else { continue };
+        if n.name != attr {
+            continue;
+        }
+        return match &a.value {
+            Some(JSXAttributeValue::StringLiteral(s)) => Some(vec![s.value.to_string()]),
+            Some(JSXAttributeValue::ExpressionContainer(c)) => {
+                let e = c.expression.as_expression()?;
+                match unwrap(e) {
+                    Expression::ArrayExpression(arr) => {
+                        Some(arr.elements.iter().filter_map(|x| x.as_expression().and_then(const_string)).collect())
+                    }
+                    e => const_string(e).map(|s| vec![s]),
+                }
+            }
+            _ => None,
+        };
+    }
+    None
+}
+
 impl<'a> Visit<'a> for StructureVisitor {
+    /// React Router in JSX: `<Route path="/users/:id" …>` (v5 and v6), nested routes joined to
+    /// their parent's path (v6 relative paths), index routes (no `path`) inherit it.
+    fn visit_jsx_element(&mut self, it: &oxc_ast::ast::JSXElement<'a>) {
+        if !jsx_route_name(&it.opening_element.name) || self.jsx_routes.len() > 32 {
+            walk::walk_jsx_element(self, it);
+            return;
+        }
+        let prefix = self.jsx_routes.last().cloned().unwrap_or_default();
+        let paths = jsx_attr_strings(&it.opening_element, "path").unwrap_or_default();
+        let mut own = prefix.clone();
+        for p in &paths {
+            let full = route_join(&prefix, p);
+            let rest = full.trim_start_matches('/');
+            let catch_all = !rest.is_empty() && rest.chars().all(|c| c == '*');
+            if !catch_all && is_route(&full) {
+                self.out.routes.insert(full.clone());
+            }
+            own = full;
+        }
+        self.jsx_routes.push(own);
+        walk::walk_jsx_element(self, it);
+        self.jsx_routes.pop();
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         if let Some(body) = &it.body {
             self.try_chunk_fn(&it.params, body, false);
