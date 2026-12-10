@@ -698,6 +698,21 @@ fn container(e: &Expression) -> bool {
     matches!(unwrap(e), Expression::ObjectExpression(_) | Expression::ArrayExpression(_))
 }
 
+/// Parts of a nested container's name that are kept: the innermost ones.
+const NAME_PARTS: usize = 4;
+
+/// The name of a container nested under `scope`: `scope.key`, keeping the innermost
+/// `NAME_PARTS` parts (`a.b.c.d` + `e` → `b.c.d.e`). Every enclosing container's name is held
+/// while its contents are visited, so whole paths would cost memory quadratic in the nesting
+/// depth (100 000 nested objects: 20 GB); the innermost parts are the ones that describe a value.
+fn nested_name(scope: &str, key: &str) -> String {
+    if scope.is_empty() {
+        return key.to_string();
+    }
+    let tail = scope.rmatch_indices('.').nth(NAME_PARTS - 2).map_or(scope, |(i, _)| &scope[i + 1..]);
+    format!("{tail}.{key}")
+}
+
 fn as_str(v: V) -> Option<String> {
     match v {
         V::S(s) => Some(s),
@@ -864,7 +879,7 @@ impl<'a> Visit<'a> for Collector<'_, '_> {
                 let scope = self.names.last().cloned().unwrap_or_default();
                 self.site(&scope, &k, &it.value);
                 if container(&it.value) {
-                    self.names.push(if scope.is_empty() { k.to_string() } else { format!("{scope}.{k}") });
+                    self.names.push(nested_name(&scope, &k));
                     walk::walk_object_property(self, it);
                     self.names.pop();
                     return;
@@ -982,5 +997,24 @@ impl<'a> Visit<'a> for Collector<'_, '_> {
             }
         }
         walk::walk_formal_parameter(self, it);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nested_name;
+
+    #[test]
+    fn nested_names_keep_the_innermost_parts() {
+        assert_eq!(nested_name("", "stripe"), "stripe");
+        assert_eq!(nested_name("config.stripe", "keys"), "config.stripe.keys");
+        assert_eq!(nested_name("a.b.c", "d"), "a.b.c.d");
+        assert_eq!(nested_name("a.b.c.d", "e"), "b.c.d.e");
+        // bounded however deep the nesting goes
+        let mut name = String::new();
+        for _ in 0..10_000 {
+            name = nested_name(&name, "a");
+        }
+        assert_eq!(name, "a.a.a.a");
     }
 }
