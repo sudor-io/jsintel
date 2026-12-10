@@ -70,6 +70,7 @@ pub fn secret(c: SecretClass) -> Style {
         SecretClass::Sensitive => fg(AnsiColor::Red).bold(),
         SecretClass::Public => fg(AnsiColor::Yellow),
         SecretClass::Unknown => fg(AnsiColor::Magenta).bold(),
+        SecretClass::Example => fg(AnsiColor::BrightBlack),
     }
 }
 

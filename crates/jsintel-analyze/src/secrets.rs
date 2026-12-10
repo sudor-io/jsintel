@@ -20,7 +20,7 @@ use regex::Regex;
 use crate::LineIndex;
 
 use Confidence::{High, Low, Medium};
-use SecretClass::{Public, Sensitive, Unknown};
+use SecretClass::{Example, Public, Sensitive, Unknown};
 
 /// Decides the class from the matched text when the format alone does not; `None` drops the
 /// candidate (not enough evidence that it is a credential of any provider).
@@ -32,17 +32,26 @@ struct Rule {
     confidence: Confidence,
     /// Lower-case; the rule runs only if one occurs in the file (case-insensitive).
     keywords: &'static [&'static str],
-    re: Regex,
+    /// Compiled on first use: most files trigger few rules, and compiling every pattern up
+    /// front cost each process ~30 ms.
+    re: std::sync::OnceLock<Regex>,
+    pattern: String,
     /// Capture group holding the secret value.
     group: usize,
     /// Minimum Shannon entropy (bits/char) of the value; 0 = none.
     min_entropy: f64,
+    /// The value's random part must look random for its length and alphabet
+    /// (`randomness::random_like`), instead of a fixed entropy threshold.
+    random: bool,
     note: Option<&'static str>,
     /// Credential-name rules: reject filters apply, class from the name and the value's shape.
     generic: bool,
     classify: Option<Classify>,
     /// Extra check on the value (e.g. a Basic credential must decode to `user:password`).
     check: Option<fn(&str) -> bool>,
+    /// Generic rules: apply the reject filters for identifier-like values (off for passwords,
+    /// whose own check is stricter about shape and looser about words).
+    reject: bool,
 }
 
 fn rule(kind: &'static str, class: SecretClass, confidence: Confidence, keywords: &'static [&'static str], re: &str) -> Rule {
@@ -51,19 +60,29 @@ fn rule(kind: &'static str, class: SecretClass, confidence: Confidence, keywords
         class,
         confidence,
         keywords,
-        re: Regex::new(re).unwrap_or_else(|e| panic!("{kind}: {e}")),
+        re: std::sync::OnceLock::new(),
+        pattern: re.to_string(),
         group: 1,
         min_entropy: 0.0,
+        random: false,
         note: None,
         generic: false,
         classify: None,
         check: None,
+        reject: true,
     }
 }
 
 impl Rule {
+    fn regex(&self) -> &Regex {
+        self.re.get_or_init(|| Regex::new(&self.pattern).unwrap_or_else(|e| panic!("{}: {e}", self.kind)))
+    }
     fn entropy(mut self, e: f64) -> Self {
         self.min_entropy = e;
+        self
+    }
+    fn random(mut self) -> Self {
+        self.random = true;
         self
     }
     fn note(mut self, n: &'static str) -> Self {
@@ -79,12 +98,16 @@ impl Rule {
         self.check = Some(f);
         self
     }
+    fn no_reject(mut self) -> Self {
+        self.reject = false;
+        self
+    }
 }
 
 /// `name = "value"`, `name: 'value'`, `"name": "value"`, `obj["name"] = "value"` with the
 /// name matched by `name` (a regex fragment) and the value by `value`.
 fn assign(name: &str, value: &str) -> String {
-    format!(r#"(?i)["'\[]?[\w.$-]*?(?:{name})["']?\]?\s*[:=]\s*["'`]({value})["'`]"#)
+    format!(r#"(?i)["'\[]?[A-Za-z0-9_.$-]*?(?:{name})["']?\]?[ \t]*[:=][ \t]*["'`]({value})["'`]"#)
 }
 
 const PUBLIC_GOOGLE: &str = "Google API key. Keys used in browser code (Maps, Firebase) are public by design: \
@@ -95,7 +118,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // ── cloud and source hosting ────────────────────────────────────────────────
         rule("aws_access_key_id", Sensitive, High, &["akia", "asia", "abia", "acca"], r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b"),
         rule("aws_secret_access_key", Sensitive, Medium, &["secret"],
-             &assign(r"aws_?secret_?(?:access_?)?key|secret_?access_?key", r"[A-Za-z0-9/+]{40}")).entropy(3.5),
+             &assign(r"aws_?secret_?(?:access_?)?key|secret_?access_?key", r"[A-Za-z0-9/+]{40}")).random(),
         rule("github_token", Sensitive, High, &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], r"\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255})\b"),
         rule("github_fine_grained_pat", Sensitive, High, &["github_pat_"], r"\b(github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59})\b"),
         rule("gitlab_token", Sensitive, High, &["glpat-", "gldt-", "glrt-", "glptt-", "glft-", "glsoat-", "glimt-", "glcbt-", "gloas-", "glagent-"],
@@ -112,7 +135,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule("sendgrid_api_key", Sensitive, High, &["sg."], r"\b(SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43})\b"),
         rule("mailgun_api_key", Sensitive, High, &["key-"], r"\b(key-[0-9a-f]{32})\b"),
         rule("mailgun_api_key", Sensitive, Medium, &["mailgun"], &assign(r"mailgun[\w.]*", r"[0-9a-f]{32}-[0-9a-f]{8}-[0-9a-f]{8}")),
-        rule("twilio_api_key", Sensitive, High, &["sk"], r"\b(SK[0-9a-fA-F]{32})\b").entropy(3.0),
+        rule("twilio_api_key", Sensitive, High, &["sk"], r"\b(SK[0-9a-fA-F]{32})\b").random(),
         rule("twilio_auth_token", Sensitive, Medium, &["twilio"], &assign(r"twilio[\w.]*(?:auth_?)?token", r"[0-9a-f]{32}")),
         rule("stripe_secret_key", Sensitive, High, &["sk_live_", "rk_live_"], r"\b((?:sk|rk)_live_[A-Za-z0-9]{20,})\b"),
         rule("stripe_test_secret_key", Sensitive, Medium, &["sk_test_", "rk_test_"], r"\b((?:sk|rk)_test_[A-Za-z0-9]{20,})\b")
@@ -129,6 +152,22 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule("linear_api_key", Sensitive, High, &["lin_api_"], r"\b(lin_api_[A-Za-z0-9]{40})\b"),
         rule("notion_token", Sensitive, High, &["ntn_"], r"\b(ntn_[A-Za-z0-9]{46})\b"),
         rule("mapbox_secret_token", Sensitive, High, &["sk.ey"], r"\b(sk\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"),
+        rule("stripe_webhook_secret", Sensitive, High, &["whsec_"], r"\b(whsec_[A-Za-z0-9+/=]{24,})"),
+        rule("supabase_secret_key", Sensitive, High, &["sb_secret_"], r"\b(sb_secret_[A-Za-z0-9_\-]{20,})"),
+        rule("discord_bot_token", Sensitive, High, &["discord"], r"\b([MNO][A-Za-z\d_\-]{23,25}\.[A-Za-z\d_\-]{6}\.[A-Za-z\d_\-]{27,38})\b"),
+        // ── provider credentials recognised by their name (the format alone is too common) ──
+        rule("datadog_api_key", Sensitive, Medium, &["datadog", "dd_api", "dd-api", "ddapi"],
+             &assign(r"(?:datadog|dd)[\w.\-]*api[_-]?key", r"[a-f0-9]{32}")),
+        rule("datadog_app_key", Sensitive, Medium, &["datadog", "dd_app", "dd-app", "ddapp"],
+             &assign(r"(?:datadog|dd)[\w.\-]*app(?:lication)?[_-]?key", r"[a-f0-9]{40}")),
+        rule("discord_bot_token", Sensitive, Medium, &["discord", "bottoken", "bot_token", "bot-token"],
+             &assign(r"discord[\w.\-]*token|bot_?token", r"[A-Za-z\d_\-]{23,28}\.[A-Za-z\d_\-]{6}\.[A-Za-z\d_\-]{27,40}")),
+        // The empirical `AA` after the colon is not part of Telegram's documented `id:secret`.
+        rule("telegram_bot_token", Sensitive, Medium, &["telegram", "bottoken", "bot_token", "bot-token"],
+             &assign(r"telegram[\w.\-]*|bot_?token", r"\d{8,10}:[A-Za-z0-9_\-]{35}")),
+        rule("openai_api_key", Sensitive, Medium, &["openai"], &assign(r"openai[\w.\-]*(?:api_?)?key", r"sk-[A-Za-z0-9_\-]{20,}")),
+        rule("twilio_auth_token", Sensitive, Medium, &["twilio"],
+             &assign(r"twilio[\w.\-]*(?:auth_?)?(?:token|secret)", r"[0-9a-f]{32}")),
         // ── keys and tokens identified by structure ─────────────────────────────────
         // Key material must follow: UI placeholders ("Begins with -----BEGIN RSA PRIVATE
         // KEY-----") are not keys. Newlines may be real or escaped (`\n` in a JS string).
@@ -140,6 +179,8 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule("jwt", Unknown, Medium, &["eyj"], r"\b(eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"),
         rule("basic_auth", Sensitive, High, &["basic"], r"\bBasic\s+([A-Za-z0-9+/]{8,}={0,2})").check(decodes_to_credential),
         rule("bearer_token", Sensitive, Medium, &["bearer"], r"\bBearer\s+([A-Za-z0-9\-._~+/]{20,}=*)").entropy(3.0),
+        // A raw token in an Authorization header or slot (no scheme word before it).
+        rule("bearer_token", Sensitive, Medium, &["authorization"], &assign(r"authorization", r"[A-Za-z0-9\-._~+/]{20,}=*")).entropy(3.5),
         rule("credential_url", Sensitive, High, &["://"],
              r#"\b[a-z][a-z0-9+.\-]{1,20}://[^\s:@/"'`]{1,64}:([^\s:@/"'`]{3,128})@[A-Za-z0-9.\-]+"#).check(not_placeholder),
         // ── public by design (vendor documentation says these are meant for browsers) ─
@@ -159,7 +200,17 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule("algolia_search_key", Public, Medium, &["algolia", "search"],
              r#"(?i)(?:algoliasearch\(\s*["'][A-Z0-9]{8,12}["']\s*,\s*|search_?(?:only_?)?api_?key["']?\s*[:=]\s*)["']([a-f0-9]{32})["']"#)
             .note("Algolia search-only key: public by design (an admin key would be critical)"),
+        // Web Push: the application server (VAPID) public key is an uncompressed P-256 point
+        // (65 bytes, base64url, starts with `B`) that every subscribing browser receives.
+        rule("vapid_public_key", Public, High, &["vapid", "applicationserverkey", "application_server_key"],
+             &assign(r"vapid[_-]?(?:public[_-]?)?key|application[_-]?server[_-]?key|vapid", r"B[A-Za-z0-9_\-]{86}"))
+            .note("VAPID public key (Web Push application server key): public by design"),
         rule("posthog_project_key", Public, High, &["phc_"], r"\b(phc_[A-Za-z0-9]{39,45})\b").note("PostHog project key: public by design"),
+        rule("supabase_publishable_key", Public, High, &["sb_publishable_"], r"\b(sb_publishable_[A-Za-z0-9_\-]{20,})")
+            .note("Supabase publishable key: public by design (with Row Level Security)"),
+        rule("algolia_search_key", Public, Medium, &["searchonly", "search_only", "searchkey", "search_key", "search-only"],
+             &assign(r"search[_-]?only[_-]?(?:api[_-]?)?key|search[_-]?(?:api[_-]?)?key", r"[A-Za-z0-9]{32}"))
+            .note("Algolia search-only key: public by design (an admin key would be critical)"),
         rule("datadog_client_token", Public, Medium, &["clienttoken", "pub"], &assign(r"client_?token", r"pub[a-f0-9]{32}"))
             .note("Datadog browser client token: public by design"),
         rule("google_analytics_id", Public, High, &["gtag", "measurementid"],
@@ -173,17 +224,32 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // `apiKey: "…"`, `config.app.mapsDeveloperKey = '…'`, `headers['X-MAPS-DeveloperKey']
         // = '…'`, `"Ocp-Apim-Subscription-Key": "…"`. A bare `key` (React list keys, player
         // licence keys) is deliberately not enough.
+        // Passwords: a password-named slot with a password-shaped value (symbols allowed).
+        rule("password_literal", Sensitive, Medium, &["password", "passwd", "passphrase", "passcode", "pwd", "pass:", "pass=", "pass\"", "pass'", "pass ", "_pass", "-pass"],
+             r#"(?i)(?:^|[ \t\r\n{,;(\[])["']?([A-Za-z0-9_.$-]*?(?:pass(?:word|wd|phrase|code)?|pwd)(?:[_-]?(?:value|val|str|string))?)["']?\]?[ \t]*[:=][ \t]*["'`]([^\s"'`]{8,128})["'`][ \t\r]*(?:[,;})\]\n]|$)"#)
+            .generic(password_class)
+            .no_reject(),
         rule("generic_secret", Sensitive, Low,
-             &["key", "token", "secret", "password", "passwd"],
+             &["key", "token", "secret", "password", "passwd", "credential"],
              &format!(
-                 r#"(?i)["'\[]?([\w.$-]*?(?:(?:api|developer|dev|app|client|subscription|access|auth|secret|private|master|service|consumer|bearer|admin|signing|encryption)[_-]?(?:key|token|secret)|password|passwd))["']?\]?\s*[:=]\s*["'`]({})["'`]"#,
+                 r#"(?i)["'\[]?([A-Za-z0-9_.$-]*?(?:(?:api|developer|dev|app|client|subscription|access|auth|secret|private|master|service|consumer|bearer|admin|signing|encryption)[_-]?(?:key|token|secret)|password|passwd|secret|token|credentials?)(?:[_-]?(?:value|val|str|string))?)["']?\]?[ \t]*[:=][ \t]*["'`]({})["'`]"#,
                  r"[A-Za-z0-9_\-+/=.]{16,128}"
              ))
-            .entropy(3.5)
+            .random()
             .generic(class_from_name),
+        // ── weak names: a bare `key` (`const key = …`, `keys = […]`, `CONFIG_KEY: …`) holding key
+        // material. Key-named slots mostly hold React keys, message ids and storage keys, so the
+        // value must carry the evidence: random for its alphabet, no words (word list and bigram
+        // model), not an id or a bare hash. On the real-world corpus (dev+cal) none of 2 859
+        // key-named values passes.
+        rule("high_entropy_string", Unknown, Low, &["key"],
+             r#"(?i)["'\[]?([A-Za-z0-9_.$-]*?key(?:s|[_-]?lines?)?)["']?\]?[ \t]*[:=][ \t]*["'`]([^\s"'`]{16,256})["'`]"#)
+            .random()
+            .generic(weak_key_class)
+            .note("random-looking value under a generic `key` name: verify whether it is a credential"),
         rule("url_secret_param", Sensitive, Low, &["key=", "token=", "secret="],
-             r#"(?i)[?&](api[_-]?key|apikey|access[_-]?token|auth[_-]?token|client[_-]?secret|secret|token|key)=([A-Za-z0-9_\-.~]{16,128})"#)
-            .entropy(3.5)
+             r#"(?i)[?&](api[_-]?key|apikey|access[_-]?token|auth[_-]?token|client[_-]?secret|secret|token|key)=([A-Za-z0-9_\-.~+/]{16,128}={0,2})"#)
+            .random()
             .generic(class_from_name),
     ]
     .into_iter()
@@ -195,7 +261,11 @@ static PREFILTER: LazyLock<(AhoCorasick, Vec<&'static str>)> = LazyLock::new(|| 
     let mut words: Vec<&'static str> = RULES.iter().flat_map(|r| r.keywords.iter().copied()).collect();
     words.sort_unstable();
     words.dedup();
-    let ac = AhoCorasick::builder().ascii_case_insensitive(true).build(&words).expect("keyword automaton");
+    let ac = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .kind(Some(aho_corasick::AhoCorasickKind::DFA))
+        .build(&words)
+        .expect("keyword automaton");
     (ac, words)
 });
 
@@ -209,14 +279,158 @@ static PREFILTER: LazyLock<(AhoCorasick, Vec<&'static str>)> = LazyLock::new(|| 
 fn class_from_name(caps: &regex::Captures) -> Option<SecretClass> {
     let name = caps.get(1).map_or("", |m| m.as_str());
     let value = caps.get(2).map_or("", |m| m.as_str());
+    let words = core_words(name);
+    let last = words.last().map(String::as_str).unwrap_or("");
+    // Anti-forgery tokens and nonces are embedded in pages by design; not credentials.
+    if words.iter().any(|w| matches!(w.as_str(), "csrf" | "xsrf" | "nonce" | "csrftoken" | "xsrftoken")) {
+        return None;
+    }
+    // A bare `secret`/`token`/`credentials` (no qualifying word) is weaker evidence than
+    // `clientSecret`; React/i18n/cache slots are not named this way, but generated values are.
+    let bare = words.len() == 1 || words.iter().rev().skip(1).all(|w| NON_PROVIDER.contains(&w.as_str()));
     if is_uuid(value) || is_bare_hash(value) {
-        return names_a_provider(name).then_some(Unknown);
+        // A hash or UUID shape in a slot named for a credential is still a credential (OAuth
+        // client secrets are 40 hex, many API keys and auth tokens are hex); under other names
+        // (`key`, `token`, `csrfToken`, `cacheKey`) it is as likely an id or a content hash.
+        let prev = words.len().checked_sub(2).map(|i| words[i].as_str()).unwrap_or("");
+        let strong = matches!(last, "secret" | "password" | "passwd")
+            || (last == "token" && matches!(prev, "auth" | "access" | "api" | "bearer" | "private" | "refresh" | "session" | "service" | "admin" | "master" | "secret"))
+            || (last == "key" && matches!(prev, "api" | "secret" | "private" | "signing" | "encryption" | "master" | "admin" | "access"))
+            || matches!(last, "apikey" | "authtoken" | "accesstoken" | "secretkey" | "privatekey");
+        if strong || names_a_provider(name) {
+            return Some(Unknown);
+        }
+        return None;
     }
     let lower = name.to_ascii_lowercase();
     let strong = ["secret", "password", "passwd", "private", "master", "signing", "encryption", "admin", "service"];
     let tail = lower.rsplit(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
     let token = tail.ends_with("token") && !tail.starts_with("dev") && !tail.starts_with("app");
+    if bare && matches!(last, "token" | "credential" | "credentials") {
+        return Some(Unknown);
+    }
     Some(if strong.iter().any(|s| tail.contains(s)) || token { Sensitive } else { Unknown })
+}
+
+/// The words of a name without a trailing carrier word: `apiKeyValue` → `api key`,
+/// `secretStr` → `secret` (the name of the holder, not of what it holds).
+fn core_words(name: &str) -> Vec<String> {
+    let mut w = name_words(name);
+    while w.len() > 1 && w.last().is_some_and(|l| matches!(l.as_str(), "value" | "val" | "str" | "string")) {
+        w.pop();
+    }
+    w
+}
+
+/// `config.app.mapsDeveloperKey` / `X-MAPS-DeveloperKey` / `DB_PASSWORD` → lower-case words.
+fn name_words(name: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if c.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        cur.push(c.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+/// Qualifiers that make a `…Key` name something other than a credential: public keys, React and
+/// list keys, storage/cache/i18n/route keys, ids, hashes, licence keys.
+const KEY_NOT: &[&str] = &[
+    "public", "pub", "cache", "storage", "store", "sort", "primary", "foreign", "hot", "i18n", "translation", "message",
+    "msg", "query", "route", "router", "component", "element", "shadow", "root", "event", "react", "list", "map",
+    "state", "local", "unique", "id", "index", "row", "column", "col", "field", "form", "menu", "nav", "tab", "page",
+    "item", "node", "label", "title", "lang", "locale", "theme", "style", "class", "css", "icon", "image", "file",
+    "path", "url", "link", "hash", "sha", "md5", "etag", "integrity", "checksum", "digest", "fingerprint", "nonce",
+    "csrf", "xsrf", "version", "build", "commit", "release", "license", "licence", "group", "type", "name", "prop",
+    "props", "attr", "data", "meta", "symbol", "prefix", "suffix", "lookup", "dict", "enum", "mode", "option",
+];
+
+/// `high_entropy_string`: a key-named slot whose value carries the evidence itself.
+fn weak_key_class(caps: &regex::Captures) -> Option<SecretClass> {
+    let name = caps.get(1).map_or("", |m| m.as_str());
+    let value = caps.get(2).map_or("", |m| m.as_str());
+    let mut words = core_words(name);
+    if words.last().is_some_and(|w| matches!(w.as_str(), "lines" | "line")) {
+        words.pop();
+    }
+    let last = words.last().map(String::as_str).unwrap_or("");
+    if !matches!(last, "key" | "keys") || words.iter().any(|w| KEY_NOT.contains(&w.as_str())) {
+        return None;
+    }
+    let body = crate::randomness::strip_prefix(value);
+    let uuid_tail = value.len() >= 27 && value.get(value.len() - 27..).is_some_and(|t| is_uuid(&format!("00000000-{t}")));
+    // a hash or UUID shape under a generic name is as likely a content hash or an id
+    if is_uuid(value) || uuid_tail || is_bare_hash(value) || crate::randomness::wordiness(body) >= 0.4 || value.starts_with("eyJ") {
+        return None;
+    }
+    Some(Unknown)
+}
+
+/// Words that make a password-named slot something else: a form label, a rule, a UI state.
+const PASSWORD_NOT: &[&str] = &[
+    "confirm", "confirmation", "placeholder", "label", "hint", "field", "input", "pattern", "regex", "regexp", "policy",
+    "min", "max", "length", "len", "type", "reset", "forgot", "show", "hide", "toggle", "visible", "visibility", "error",
+    "errors", "message", "msg", "text", "title", "strength", "rule", "rules", "requirement", "requirements",
+    "validation", "validator", "mask", "change", "update", "new", "old", "repeat", "retype", "icon", "class", "id",
+    "selector", "name", "key", "url", "path", "route", "page", "form", "modal", "button", "btn", "link", "required",
+    "expired", "expires", "expiry", "hash", "hashed", "salt", "encrypted", "bypass", "compass", "pass", "passes",
+];
+
+/// A password-named slot (`password`, `dbPass`, `DB_PASSWORD`, `smtp_pwd`) holding a value that
+/// looks like a real password: 8–128 characters, two or more character classes with a digit or
+/// symbol, not a placeholder, template or reference.
+fn password_class(caps: &regex::Captures) -> Option<SecretClass> {
+    let name = caps.get(1).map_or("", |m| m.as_str());
+    let value = caps.get(2).map_or("", |m| m.as_str());
+    let words = core_words(name);
+    let last = words.last()?.as_str();
+    let pw = matches!(last, "pass" | "password" | "passwd" | "pwd" | "passphrase" | "passcode")
+        || ["password", "passwd"].iter().any(|p| last.ends_with(p));
+    if !pw || words.iter().rev().skip(1).any(|w| PASSWORD_NOT.contains(&w.as_str())) || words.len() > 5 {
+        return None;
+    }
+    let lower = value.to_ascii_lowercase();
+    let classes = [
+        value.bytes().any(|b| b.is_ascii_lowercase()),
+        value.bytes().any(|b| b.is_ascii_uppercase()),
+        value.bytes().any(|b| b.is_ascii_digit()),
+        value.bytes().any(|b| !b.is_ascii_alphanumeric()),
+    ];
+    let n_classes = classes.iter().filter(|c| **c).count();
+    // `${PW}`, `{{pw}}`, `%DB_PASSWORD%`, `%s`, `<password>`, `process.env.PW`, paths and URLs
+    let format_spec = ["%s", "%d", "%("].iter().any(|t| value.contains(t)) || (value.starts_with('%') && value.ends_with('%'));
+    let reference = format_spec || ["${", "{{", "<", "process.env", "env.", "://"].iter().any(|t| value.contains(t)) || value.starts_with('/');
+    let placeholder = ["password", "passwd", "changeme", "change_me", "example", "sample", "dummy", "placeholder", "your",
+        "secret", "hunter2", "xxxx", "****", "redacted", "todo", "n/a", "none", "null", "undefined"]
+        .iter()
+        .any(|p| lower.contains(p));
+    let email = value.contains('@') && value.rsplit('@').next().is_some_and(|d| d.contains('.') && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+    // `internal-error`, `auth/wrong-password`, `passwordInput`: slugs and identifiers, and code
+    // fragments (`),h?a.createElement(`) are not passwords.
+    let slug = value.split(['-', '_', '.', '/', ':']).all(|w| w.bytes().all(|b| b.is_ascii_lowercase()))
+        || (value.bytes().all(|b| b.is_ascii_alphabetic()) && value.bytes().next().is_some_and(|b| b.is_ascii_lowercase()));
+    let code = value.contains('(') && value.contains(')') || value.contains("=>") || value.contains("),") || value.contains("?.");
+    if slug || code {
+        return None;
+    }
+    if n_classes < 2 || !(classes[2] || classes[3]) || reference || placeholder || email || repetitive(value) || entropy(value) < 2.5 {
+        return None;
+    }
+    Some(Sensitive)
 }
 
 /// Words that say "this is a credential" or locate it in code, but name no provider.
@@ -234,23 +448,7 @@ const NON_PROVIDER: &[&str] = &[
 /// Splits `config.app.mapsDeveloperKey` / `X-MAPS-DeveloperKey` into words and checks that
 /// one of them (3+ letters) is not a generic credential or code-location word.
 fn names_a_provider(name: &str) -> bool {
-    let mut words: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut prev_lower = false;
-    for c in name.chars() {
-        if !c.is_ascii_alphanumeric() {
-            words.push(std::mem::take(&mut cur));
-            prev_lower = false;
-            continue;
-        }
-        if c.is_ascii_uppercase() && prev_lower {
-            words.push(std::mem::take(&mut cur));
-        }
-        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
-        cur.push(c.to_ascii_lowercase());
-    }
-    words.push(cur);
-    words.iter().any(|w| w.len() >= 3 && w.bytes().all(|b| b.is_ascii_alphabetic()) && !NON_PROVIDER.contains(&w.as_str()))
+    name_words(name).iter().any(|w| w.len() >= 3 && w.bytes().all(|b| b.is_ascii_alphabetic()) && !NON_PROVIDER.contains(&w.as_str()))
 }
 
 fn is_uuid(v: &str) -> bool {
@@ -291,7 +489,13 @@ fn rejected(v: &str) -> bool {
             return true;
         }
     }
-    if WORDS.iter().any(|w| lower.contains(w)) {
+    let body = crate::randomness::strip_prefix(v);
+    let lower_body = body.to_ascii_lowercase();
+    if WORDS.iter().any(|w| lower_body.contains(w)) {
+        return true;
+    }
+    // mostly words (`com.amazonaws.s3`, `Invalid_character_1127`): a name or an identifier
+    if crate::randomness::wordiness(body) >= 0.5 {
         return true;
     }
     repetitive(v)
@@ -457,7 +661,204 @@ fn windows(src: &str, hits: &mut [usize]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Values published in providers' documentation and SDK samples: valid shapes, never live.
+/// Secret-key prefixes are split (`concat!`) so repository secret scanners do not flag them.
+const DOCUMENTATION_VALUES: &[&str] = &[
+    "AKIAIOSFODNN7EXAMPLE",
+    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    concat!("sk_", "test_4eC39HqLyjWDarjtT1zdp7dc"),
+    "pk_test_TYooMQauvdEDq54NiTphI7jx",
+    concat!("sk_", "test_BQokikJOvBiI2HlWgH4olfQ2"),
+    "pk_test_6pRNASCoBOKtIshFeQd4XMUh",
+    concat!("sk_", "test_26PHem9AhJZvU623DfE1x4sd"),
+    concat!("ghp", "_16C7e42F292c6912E7710c838347Ae178B4a"),
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+];
+
+/// A documentation example: a published sample value, or the `…EXAMPLE` suffix AWS uses in
+/// every sample access key and secret.
+fn documentation_example(value: &str) -> bool {
+    DOCUMENTATION_VALUES.contains(&value) || value.ends_with("EXAMPLE") || value.contains("EXAMPLEKEY")
+}
+
+/// A credential URL whose host is reserved for documentation and testing (RFC 2606 / 6761:
+/// `example.com|net|org`, `.example`, `.test`, `.invalid`, `localhost`, loopback): a usage
+/// sample or test fixture, not a deployment's credential. Still reported, as an example.
+fn example_host(kind: &str, src: &str, start: usize) -> bool {
+    if kind != "credential_url" {
+        return false;
+    }
+    let rest = &src[start..src.len().min(start + 300)];
+    let Some(at) = rest.find('@') else { return false };
+    let host: String = rest[at + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-').collect::<String>().to_ascii_lowercase();
+    host == "localhost"
+        || host.starts_with("127.")
+        || ["example.com", "example.org", "example.net"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}")))
+        || [".test", ".invalid", ".example", ".localhost"].iter().any(|t| host.ends_with(t))
+}
+
+/// A secret candidate found in the syntax tree: a decoded or folded string value and the name
+/// its context gives it (`twilioConfig.authToken`, the `X` of `process.env.X || "…"`, an
+/// array's variable, a `NAME=value` comment). `at` is the source offset reported.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub name: String,
+    pub value: String,
+    pub at: u32,
+}
+
+/// One rule hit in some text: rule index (lower = more specific), offset, value, kind, class.
+struct Hit {
+    rank: usize,
+    start: usize,
+    value: String,
+    kind: &'static str,
+    class: SecretClass,
+    note: Option<String>,
+    confidence: Confidence,
+}
+
+/// Every secret in `src`: the raw text (comments, strings, markup, files that do not parse) and,
+/// when given, the syntax tree's candidates written as `name = "value"` lines. One finding per
+/// distinct value; when both layers find a value, the more specific rule's view wins.
+/// `doc_comments` are spans of documentation comments (`@example`, "e.g."): credentials there
+/// are reported as examples.
+pub fn find_all(src: &str, lines: &LineIndex, show: bool, candidates: &[Candidate], doc_comments: &[(u32, u32)]) -> Vec<Secret> {
+    let mut best: std::collections::HashMap<String, (Hit, u32, String)> = std::collections::HashMap::new();
+    let mut local: HashSet<String> = HashSet::new();
+    for h in scan(src) {
+        let at = h.start as u32;
+        if example_host(h.kind, src, h.start) {
+            local.insert(h.value.clone());
+        }
+        let name = near_name(src, h.start);
+        keep(&mut best, h, at, name);
+    }
+    if !candidates.is_empty() {
+        // Virtual text: one candidate per line. A PEM block keeps its line breaks as `\n`.
+        let mut text = String::new();
+        let mut starts: Vec<(usize, usize)> = Vec::new();
+        for (i, c) in candidates.iter().enumerate() {
+            let v = c.value.replace('\r', "").replace('\n', "\\n");
+            if v.contains(['"', '\u{0}']) || v.len() > 8192 || c.name.contains(['\n', '"']) {
+                continue;
+            }
+            starts.push((text.len(), i));
+            text.push_str(&c.name);
+            text.push_str(" = \"");
+            text.push_str(&v);
+            text.push_str("\"\n");
+        }
+        for h in scan(&text) {
+            let i = match starts.binary_search_by(|(s, _)| s.cmp(&h.start)) {
+                Ok(k) => k,
+                Err(k) => k.saturating_sub(1),
+            };
+            let c = &candidates[starts[i].1];
+            keep(&mut best, h, c.at, c.name.clone());
+        }
+    }
+    let mut out: Vec<Secret> = best
+        .into_values()
+        .map(|(h, at, name)| {
+            let in_doc = doc_comments.iter().any(|&(s, e)| at >= s && at < e) || local.contains(&h.value);
+            let (class, mut note) = if (h.class == Sensitive || h.class == Unknown) && (documentation_example(&h.value) || in_doc) {
+                let why = if in_doc { "in a documentation comment" } else { "a value published in the provider's documentation" };
+                (Example, Some(format!("documentation example ({why}): valid format, not a live credential")))
+            } else {
+                (h.class, h.note)
+            };
+            let (confidence, why) = weigh(h.confidence, &name);
+            if let Some(w) = why {
+                note = Some(match note {
+                    Some(n) => format!("{n}; {w}"),
+                    None => w,
+                });
+            }
+            Secret {
+                kind: h.kind.to_string(),
+                value: if show { h.value.clone() } else { redact(&h.value) },
+                location: lines.locate(at),
+                note,
+                class,
+                confidence,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| (a.location.line, a.location.column, &a.kind).cmp(&(b.location.line, b.location.column, &b.kind)));
+    out
+}
+
+fn keep(best: &mut std::collections::HashMap<String, (Hit, u32, String)>, h: Hit, at: u32, name: String) {
+    match best.get(&h.value) {
+        Some((old, _, _)) if old.rank <= h.rank => {}
+        _ => {
+            best.insert(h.value.clone(), (h, at, name));
+        }
+    }
+}
+
+/// The name a value is written under on its line: the last identifier or quoted key before the
+/// value (`const TEST_SECRET = "…"` → `TEST_SECRET`, `setRequestHeader("X-Api-Key", "…"` →
+/// `X-Api-Key`).
+static NEAR_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"([A-Za-z_$][\w$.\-]*)["'`]?\]?[ \t]*[:=(,][ \t]*(?:["'`][ \t]*)?(?:Bearer[ \t]+|Basic[ \t]+|Token[ \t]+)?$"#).unwrap());
+
+fn near_name(src: &str, at: usize) -> String {
+    let line_start = src[..at].rfind('\n').map_or(0, |i| i + 1);
+    let from = line_start.max(at.saturating_sub(160));
+    let from = (from..=at).find(|&i| src.is_char_boundary(i)).unwrap_or(at);
+    NEAR_NAME.captures(&src[from..at]).map(|c| c[1].to_string()).unwrap_or_default()
+}
+
+/// Request headers that carry credentials: `Authorization`, `X-Api-Key`, `X-Auth-Token`,
+/// `Ocp-Apim-Subscription-Key`, … (header names are hyphenated; `apiKey` is a variable).
+static CREDENTIAL_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:proxy-)?authorization$|^x-[a-z0-9-]*(?:key|token|auth|secret|signature|session)[a-z0-9-]*$|^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z0-9]*(?:key|token|auth|secret|signature)$").unwrap()
+});
+
+/// Words that mark a test or example value (`TEST_SECRET`, `dummyToken`, `mockApiKey`).
+const TEST_WORDS: &[&str] = &["test", "tests", "testing", "dummy", "fake", "mock", "mocked", "sample", "example", "demo", "placeholder", "fixture", "stub"];
+
+fn up(c: Confidence) -> Confidence {
+    match c {
+        Low => Medium,
+        _ => High,
+    }
+}
+
+pub(crate) fn down(c: Confidence) -> Confidence {
+    match c {
+        High => Medium,
+        _ => Low,
+    }
+}
+
+/// Evidence beyond the rule that matched: a value sent in a credential request header is used
+/// as a credential (one level up); a name that marks a test or example value lowers it one level.
+/// Returns the confidence and why it changed.
+fn weigh(base: Confidence, name: &str) -> (Confidence, Option<String>) {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let mut c = base;
+    let mut why = Vec::new();
+    if CREDENTIAL_HEADER.is_match(last) && c != High {
+        c = up(c);
+        why.push(format!("confidence raised: sent in the `{last}` request header"));
+    }
+    if name_words(last).iter().any(|w| TEST_WORDS.contains(&w.as_str())) && c != Low {
+        c = down(c);
+        why.push(format!("confidence lowered: the name `{last}` marks a test or example value"));
+    }
+    (c, (!why.is_empty()).then(|| why.join("; ")))
+}
+
+/// The raw-text layer only (no syntax tree).
+#[cfg(test)]
 pub fn find(src: &str, lines: &LineIndex, show: bool) -> Vec<Secret> {
+    find_all(src, lines, show, &[], &[])
+}
+
+fn scan(src: &str) -> Vec<Hit> {
     // One pass of the keyword automaton gives every keyword's positions; each rule then scans
     // only windows around its own keywords.
     let (ac, words) = &*PREFILTER;
@@ -470,7 +871,7 @@ pub fn find(src: &str, lines: &LineIndex, show: bool) -> Vec<Secret> {
     let mut claimed: Vec<(usize, usize)> = Vec::new();
     // One finding per distinct value per file (a key set in 25 request helpers is one key).
     let mut values: HashSet<&str> = HashSet::new();
-    for rule in RULES.iter() {
+    for (rank, rule) in RULES.iter().enumerate() {
         let mut positions: Vec<usize> = rule
             .keywords
             .iter()
@@ -481,14 +882,17 @@ pub fn find(src: &str, lines: &LineIndex, show: bool) -> Vec<Secret> {
             continue;
         }
         for (base, end) in windows(src, &mut positions) {
-            for caps in rule.re.captures_iter(&src[base..end]) {
+            for caps in rule.regex().captures_iter(&src[base..end]) {
                 let Some(m) = caps.get(rule.group) else { continue };
                 let (start, stop) = (base + m.start(), base + m.end());
                 let value = &src[start..stop];
                 if rule.min_entropy > 0.0 && entropy(value) < rule.min_entropy {
                     continue;
                 }
-                if rule.generic && rejected(value) {
+                if rule.random && !crate::randomness::random_like(value) {
+                    continue;
+                }
+                if rule.generic && rule.reject && rejected(value) {
                     continue;
                 }
                 // Documentation placeholders in a provider's format (`ghp_xxxx…xxxx`,
@@ -505,25 +909,20 @@ pub fn find(src: &str, lines: &LineIndex, show: bool) -> Vec<Secret> {
                 let (class, note) = match (rule.kind, rule.classify) {
                     ("jwt", _) => jwt_info(value),
                     (_, Some(f)) => match f(&caps) {
-                        Some(c) => (c, None),
+                        Some(c) => (c, rule.note.map(str::to_string)),
                         None => continue,
                     },
                     _ => (rule.class, rule.note.map(str::to_string)),
                 };
                 claimed.push((start, stop));
                 values.insert(value);
-                out.push(Secret {
-                    kind: rule.kind.to_string(),
-                    value: if show { value.to_string() } else { redact(value) },
-                    location: lines.locate(start as u32),
-                    note,
-                    class,
-                    confidence: rule.confidence,
-                });
+                // Name-derived findings: a secret/password/private/qualified-token name (class
+                // sensitive) and a random value are two independent pieces of evidence.
+                let confidence = if rule.kind == "generic_secret" && class == Sensitive { Medium } else { rule.confidence };
+                out.push(Hit { rank, start, value: value.to_string(), kind: rule.kind, class, note, confidence });
             }
         }
     }
-    out.sort_by_key(|s| (s.location.line, s.location.column));
     out
 }
 
@@ -540,7 +939,7 @@ mod tests {
     #[test]
     fn rule_examples() {
         let positives: &[(&str, &str, SecretClass)] = &[
-            ("aws_access_key_id", r#"k = "AKIAIOSFODNN7EXAMPLE""#, Sensitive),
+            ("aws_access_key_id", r#"k = "AKIA2E0A8F3B244C9986""#, Sensitive),
             ("aws_secret_access_key", r#"secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKE""#, Sensitive),
             ("github_token", r#"t = "ghp_aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5""#, Sensitive),
             ("github_fine_grained_pat", r#"t = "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""#, Sensitive),
@@ -600,16 +999,73 @@ mod tests {
         }
     }
 
-    /// UUID- or hash-shaped values count only when the name ties them to a provider.
+    /// UUID- or hash-shaped values count only when the name says credential (`clientSecret`,
+    /// `X-Service-Token`, `apiKey`, `auth_token`) or ties them to a provider, and then as
+    /// unknown; under generic names (`key`, `token`, `cacheKey`, `id`) they are ids or hashes.
     #[test]
-    fn ambiguous_shapes_need_a_provider_name() {
-        assert_eq!(kinds(r#"herokuApiKey: "3f2b8c1e-9d4a-4f6b-8e2c-1a7d5b9c0e4f""#), [("generic_secret".into(), Unknown)]);
-        assert_eq!(kinds(r#"{"Ocp-Apim-Subscription-Key": "9f8e7d6c5b4a39281706f5e4d3c2b1a0"}"#), [("generic_secret".into(), Unknown)]);
+    fn ambiguous_shapes_need_a_credential_name() {
         for src in [
+            r#"herokuApiKey: "3f2b8c1e-9d4a-4f6b-8e2c-1a7d5b9c0e4f""#,
+            r#"{"Ocp-Apim-Subscription-Key": "9f8e7d6c5b4a39281706f5e4d3c2b1a0"}"#,
             r#"clientSecret: "3f2b8c1e-9d4a-4f6b-8e2c-1a7d5b9c0e4f""#,
             r#"headers.common["X-Service-Token"] = "9f8e7d6c5b4a39281706f5e4d3c2b1a0""#,
             r#"config.apiKey = "d1794a0c2e9b8f7a6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b""#,
-            r#"fetch("https://svc.example.test/v2/data?api_key=3f2b8c1e-9d4a-4f6b-8e2c-1a7d5b9c0e4f")"#,
+        ] {
+            assert_eq!(kinds(src), [("generic_secret".into(), Unknown)], "{src}");
+        }
+        for src in [
+            r#"return I(A,{key:"a5a7ef2a1a519d81e1b2d8b7d58bbc1e9a3df255"});"#,
+            r#"const t = {token: "9f8e7d6c5b4a39281706f5e4d3c2b1a0"};"#,
+            r#"cacheKey: "d1794a0c2e9b8f7a6c5d4e3f2a1b0c9d""#,
+            r#"csrfToken: "9f8e7d6c5b4a39281706f5e4d3c2b1a0""#,
+        ] {
+            assert!(kinds(src).is_empty(), "{src} -> {:?}", kinds(src));
+        }
+    }
+
+    #[test]
+    fn documentation_values_are_examples() {
+        assert_eq!(kinds(r#"const k = "AKIAIOSFODNN7EXAMPLE";"#), [("aws_access_key_id".into(), Example)]);
+        assert_eq!(kinds(r#"aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY""#), [("aws_secret_access_key".into(), Example)]);
+        assert_eq!(kinds(concat!(r#"stripe("sk_"#, r#"test_4eC39HqLyjWDarjtT1zdp7dc")"#)), [("stripe_test_secret_key".into(), Example)]);
+        // in a documentation comment
+        let src = "/**\n * @example\n * fetch(url, {headers: {Authorization: \"Basic c3ZjLWFiY2RlOnMzY3IzdFBhc3N3MHJk\"}})\n */";
+        let found = find_all(src, &LineIndex::new(src), false, &[], &[(0, src.len() as u32)]);
+        assert_eq!(found.iter().map(|s| (s.kind.as_str(), s.class)).collect::<Vec<_>>(), [("basic_auth", Example)]);
+    }
+
+    #[test]
+    fn named_provider_credentials_and_passwords() {
+        let positives: &[(&str, &str, SecretClass)] = &[
+            ("stripe_webhook_secret", concat!(r#"const s = "whsec"#, r#"_bSYADRwtsLL1MMd5q2lJR1a56vnksolK";"#), Sensitive),
+            ("supabase_secret_key", concat!(r#"k = "sb_secret"#, r#"_NOnfZgtFKq7Hc2Lm9Wd4Xp1Rb8""#), Sensitive),
+            ("supabase_publishable_key", r#"k = "sb_publishable_a9hPMOx7E9ulMkRXVImDhPmN9H3""#, Public),
+            ("datadog_api_key", r#"const DD_API_KEY = "85d03b1a8cae7f3d2b438d158ed6d10b";"#, Sensitive),
+            ("datadog_api_key", r#"datadogApiKey = "93365568ee24b755edc441bee609453d""#, Sensitive),
+            ("telegram_bot_token", r#"TELEGRAM_TOKEN: '8849965783:vHgKj35-YAP9AiAvPngoe2lUTGfe9NUSOhf'"#, Sensitive),
+            ("discord_bot_token", r#"botToken: "ibDx6IqaMfsr6Z2ccoVNeclW.EZ0uJL.k54Wtkw9XvAV_PPpdENhcY1a_pm""#, Sensitive),
+            ("discord_bot_token", concat!("// discord: MTA1NjQ3ODg2NDc4NDk1NTU1Mg", ".GhT3xq.Zk2e9Lm4Rt8Wv1Ny6Hs3cX5bD0fJ2aQ7p"), Sensitive),
+            ("openai_api_key", r#"openaiApiKey: "sk-Ab3De5Fg7Hi9Jk1Lm3No5Pq7Rs9Tu1Vw3Xy5Za7Bc9De1Fg""#, Sensitive),
+            ("twilio_auth_token", r#"TWILIO_AUTH_TOKEN = "f126fd55e4f1bc959479ca2ffcde2318""#, Sensitive),
+            ("algolia_search_key", r#"searchOnlyAPIKey: "9AJGLWkbkANPnswh8yyvnidYHWh335tY""#, Public),
+            ("password_literal", r#"const db_password = "&vKWN92-@fFay";"#, Sensitive),
+            ("password_literal", r#"config = { pass: 'J$VL1!n8^Ln10fiC3P' }"#, Sensitive),
+            ("password_literal", r#"dbPassword: "Summer2024!x""#, Sensitive),
+        ];
+        for (kind, src, class) in positives {
+            let got = kinds(src);
+            assert!(got.iter().any(|(k, c)| k == kind && c == class), "{kind}: expected ({kind}, {class:?}) in {got:?} for {src}");
+        }
+        for src in [
+            r#"passwordPlaceholder: "Enter1password!""#,
+            r#"password: "password123""#,
+            r#"password: "12345678""#,
+            r#"password: "${DB_PASSWORD}""#,
+            r#"newPassword: "Abcdef12!""#,
+            r#"bypass: "Xy7#kLm9Qr""#,
+            r#"autocomplete: "current-password""#,
+            r#"password: "user@example.com""#,
+            r#"passwordPattern: "^(?=.*[A-Z])(?=.*\d).{8,}$""#,
         ] {
             assert!(kinds(src).is_empty(), "{src} -> {:?}", kinds(src));
         }
@@ -625,7 +1081,7 @@ mod tests {
     #[test]
     fn keys_far_into_large_files() {
         let filler = "var a=1;".repeat(200_000);
-        let src = format!("{filler}\nconst k = \"AKIAIOSFODNN7EXAMPLE\";\n{filler}apiKey: \"x9F2kLq8ZpR4vT7wB1nM\"\n");
+        let src = format!("{filler}\nconst k = \"AKIA2E0A8F3B244C9986\";\n{filler}apiKey: \"x9F2kLq8ZpR4vT7wB1nM\"\n");
         assert_eq!(kinds(&src), [("aws_access_key_id".into(), Sensitive), ("generic_secret".into(), Unknown)]);
     }
 
@@ -639,7 +1095,8 @@ mod tests {
         "#;
         let found = find(src, &LineIndex::new(src), false);
         let got: Vec<_> = found.iter().map(|s| (s.kind.as_str(), s.location.line, s.confidence)).collect();
-        assert_eq!(got, [("generic_secret", 2, Low), ("generic_secret", 3, Low), ("generic_secret", 4, Low), ("url_secret_param", 5, Low)], "{found:?}");
+        // values set in credential request headers are raised one level
+        assert_eq!(got, [("generic_secret", 2, Low), ("generic_secret", 3, Medium), ("generic_secret", 4, Medium), ("url_secret_param", 5, Low)], "{found:?}");
         // The same value used again later is reported once.
         let twice = format!("{src}\nconfig.app.mapsDeveloperKey = 'k3J9xQ2mV7pL1zR8tY4wN6bC0dF5hG2a';");
         assert_eq!(find(&twice, &LineIndex::new(&twice), false).len(), found.len());

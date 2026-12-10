@@ -70,7 +70,33 @@ pub fn looks_like_endpoint(s: &str) -> bool {
     if STATIC_EXT.iter().any(|e| path.ends_with(e)) {
         return false;
     }
+    if filesystem_path(path) {
+        return false;
+    }
     true
+}
+
+/// Server or developer filesystem paths (`/usr/local/bin/node`, `/var/log/syslog`,
+/// `/home/user/projects/app`, `/tmp/out.log`) and framework-internal pages (`/_app`,
+/// `/_error`): not URLs a client requests.
+fn filesystem_path(path: &str) -> bool {
+    const ROOTS: &[&str] = &[
+        "/usr/", "/var/log", "/var/lib", "/var/run", "/var/tmp", "/var/cache", "/var/www", "/etc/", "/tmp/", "/opt/", "/bin/",
+        "/sbin/", "/proc/", "/dev/", "/sys/", "/private/var", "/system/library", "/library/", "/applications/", "/users/shared",
+        "/root/",
+    ];
+    const FILE_EXT: &[&str] = &[".log", ".sock", ".pid", ".conf", ".sh", ".exe", ".dll", ".so", ".dylib", ".plist", ".ini", ".lock", ".bak"];
+    if ROOTS.iter().any(|r| path.starts_with(r)) || FILE_EXT.iter().any(|e| path.ends_with(e)) {
+        return true;
+    }
+    // `/home/<user>/<dir>/…`: a home directory with a typical developer layout below it
+    if let Some(rest) = path.strip_prefix("/home/") {
+        let segs: Vec<&str> = rest.split('/').collect();
+        if segs.len() >= 3 && ["projects", "documents", "downloads", "desktop", "src", "code", "workspace", "dev", "repos", ".config", ".local", ".cache", ".npm", "node_modules"].iter().any(|d| segs[1] == *d) {
+            return true;
+        }
+    }
+    matches!(path, "/_app" | "/_error" | "/_document" | "/404" | "/500") || path.starts_with("/_next/")
 }
 
 /// `{base}application/{id}` → `application/{id}` (the rest starts with a letter).

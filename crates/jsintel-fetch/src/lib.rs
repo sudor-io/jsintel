@@ -655,8 +655,9 @@ async fn analyze_map(shared: &Shared, map_name: &str, json: &str, out: &mut Outc
     let n = sources.len();
     let opts = shared.cfg.analyze.clone();
     let map_name = map_name.to_string();
+    let json = strip_xssi(json).to_string();
     let reports = tokio::task::spawn_blocking(move || {
-        sources
+        let mut out: Vec<_> = sources
             .into_iter()
             .map(|s| {
                 let mut r = analyze(&format!("{map_name}!{}", s.path), &s.content, &opts);
@@ -665,7 +666,17 @@ async fn analyze_map(shared: &Shared, map_name: &str, json: &str, out: &mut Outc
                 r.scripts.clear();
                 r
             })
-            .collect::<Vec<_>>()
+            .collect();
+        // The npm packages the map's paths name: a report for the map itself.
+        let libs = jsintel_analyze::sourcemap_libraries(&json, &opts);
+        if !libs.is_empty() {
+            let mut r = analyze(&map_name, "", &opts);
+            r.bytes = json.len();
+            r.sha256 = jsintel_analyze::sha256_hex(json.as_bytes());
+            r.libraries = libs;
+            out.push(r);
+        }
+        out
     })
     .await
     .unwrap_or_default();

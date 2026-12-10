@@ -3,16 +3,23 @@
 //! Pure: source text in, [`Report`] out. No network, no filesystem.
 
 mod bindings;
+mod bigram;
 mod calls;
+mod config;
+pub mod deobf;
+mod randomness;
 mod dom;
 pub mod extract;
+pub mod fnfp;
 pub mod fusion;
 pub mod input;
 pub mod libdb;
+pub mod vdb;
 mod filter;
 mod graphql;
 mod libs;
 mod modules;
+mod secret_values;
 mod secrets;
 mod structure;
 mod tpl;
@@ -30,7 +37,7 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 pub use filter::looks_like_endpoint;
-pub use input::{Decoded, EncodingChoice, LanguageChoice, bracket_depth, decode, parse_size};
+pub use input::{Decoded, EncodingChoice, LanguageChoice, Nesting, bracket_depth, decode, nesting, parse_size};
 pub use libs::{eol_note, npm_name};
 pub use modules::ModuleTable;
 
@@ -113,6 +120,9 @@ pub struct Options {
     pub max_nesting: usize,
     /// Offline release database (`--lib-db`): library versions from each release's strings.
     pub lib_db: Option<std::sync::Arc<libdb::LibDb>>,
+    /// Release-level version database (`--lib-db` with a `JSVDB` file): function and string
+    /// features of every selected release.
+    pub version_db: Option<std::sync::Arc<vdb::VersionDb>>,
     /// Input encoding (`--encoding`).
     pub encoding: EncodingChoice,
     /// Parse mode (`--language`).
@@ -131,6 +141,11 @@ pub const DEFAULT_MAX_NESTING: usize = 10_000;
 /// was analysed without exhausting the stack at 200 000 levels; this is half of that. Stack
 /// overflow aborts the process and cannot be caught, so deeper limits are refused.
 pub const MAX_SAFE_NESTING: usize = 100_000;
+/// Bound on the pre-parse stack-cost estimate ([`input::Nesting::cost`]): bracket nesting up to
+/// `MAX_SAFE_NESTING` plus half as much again in unbracketed chains. Measured on the analysis
+/// stack (`RECOMMENDED_STACK`): brackets are safe at 200 000 levels, the costliest chain links
+/// (`new`, `=>`) at 600 000; the worst mix allowed here uses under 400 of the 512 MB.
+pub const MAX_SAFE_COST: usize = MAX_SAFE_NESTING + MAX_SAFE_NESTING / 2;
 
 impl Default for Options {
     fn default() -> Self {
@@ -139,6 +154,7 @@ impl Default for Options {
             max_bytes: DEFAULT_MAX_BYTES,
             max_nesting: DEFAULT_MAX_NESTING,
             lib_db: None,
+            version_db: None,
             encoding: EncodingChoice::Auto,
             language: LanguageChoice::Auto,
             lib_policy: fusion::Policy::Conservative,
@@ -208,6 +224,7 @@ fn input_info(opts: &Options, meta: InputMeta) -> InputInfo {
         max_bytes: opts.max_bytes as u64,
         max_nesting: opts.max_nesting as u64,
         nesting: None,
+        expression_depth: None,
         diagnostics: meta.diagnostics,
     }
 }
@@ -228,7 +245,18 @@ impl LineIndex {
         let line = self.starts.partition_point(|&s| s <= offset).saturating_sub(1);
         Location { line: line as u32 + 1, column: offset - self.starts[line] }
     }
+
+    /// Location → byte offset (the inverse of [`LineIndex::locate`]).
+    pub fn offset(&self, l: Location) -> u32 {
+        self.starts.get(l.line.saturating_sub(1) as usize).copied().unwrap_or(0) + l.column
+    }
 }
+
+/// A comment that documents usage: `@example`, "e.g.", "for example", "Example:", "usage:", or a
+/// JSDoc block (`/** … @param … */`), which documents an API.
+static DOC_MARKER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)@example|(?-u:\b)e\.g\.|(?-u:\b)for example(?-u:\b)|(?-u:\b)examples?[ \t]*:|(?-u:\b)usage[ \t]*:|(?-u:\b)sample (?:config|usage|code)(?-u:\b)|^/\*\*(?s:.)*@(?:param|returns?|see|type|typedef|api|method|name|description)(?-u:\b)").unwrap()
+});
 
 static SOURCEMAP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[#@]\s*sourceMappingURL\s*=\s*(\S+)").unwrap());
@@ -269,8 +297,74 @@ pub fn relink(prev: Report, prior: Prior, src: &str, opts: &Options, table: &Mod
     r
 }
 
+/// [`run_text`], on the decoded text when the file hides its strings in a javascript-obfuscator
+/// string array (see `deobf`); locations are mapped back to the original text.
 #[allow(clippy::too_many_arguments)]
 fn run(
+    file: &str,
+    src: &str,
+    opts: &Options,
+    table: &ModuleTable,
+    full: bool,
+    init: calls::Summaries,
+    meta: InputMeta,
+) -> Analysis {
+    if src.len() <= opts.max_bytes && config::kind(file).is_none() {
+        let plan = input_plan(file, src, opts.language);
+        if matches!(plan.mask, Mask::None) {
+            // Each step may reveal the next (an eval inside packed code): at most three.
+            let mut steps: Vec<deobf::Rewrite> = Vec::new();
+            while steps.len() < 3 {
+                let text = steps.last().map_or(src, |r| r.text.as_str());
+                match deobf::rewrite(text, plan.source_type) {
+                    Some(rw) if rw.text.len() <= opts.max_bytes && rw.text != text => steps.push(rw),
+                    _ => break,
+                }
+            }
+            if let Some(last) = steps.last() {
+                let mut meta = meta;
+                meta.raw = Some(meta.raw.clone().unwrap_or_else(|| (hex(&Sha256::digest(src.as_bytes())), src.len())));
+                for rw in &steps {
+                    let what = match rw.what {
+                        "packer" => format!("packed code (eval(function(p,a,c,k,e,…)) unpacked ({} block(s))", rw.calls),
+                        "eval" => format!("code run through eval/Function from a constant string decoded ({} call(s))", rw.calls),
+                        _ => format!("javascript-obfuscator string array decoded ({} strings, {} calls replaced)", rw.strings, rw.calls),
+                    };
+                    meta.diagnostics.push(input::diag("deobfuscated", format!("{what}; findings are from the decoded text, locations are the original's")));
+                }
+                let mut a = run_text(file, &last.text, opts, table, full, init, meta);
+                remap(&mut a.report, &last.text, src, |at| steps.iter().rev().fold(at, |a, rw| rw.to_original(a)));
+                return a;
+            }
+        }
+    }
+    run_text(file, src, opts, table, full, init, meta)
+}
+
+/// Locations and spans found in a rewritten text, moved to the original text's through `back`
+/// (rewritten offset → original offset).
+fn remap(r: &mut Report, rewritten: &str, original: &str, back: impl Fn(u32) -> u32) {
+    let (new, old) = (LineIndex::new(rewritten), LineIndex::new(original));
+    let at = |l: &mut Location| *l = old.locate(back(new.offset(*l)));
+    r.endpoints.iter_mut().for_each(|e| at(&mut e.location));
+    r.secrets.iter_mut().for_each(|e| at(&mut e.location));
+    r.graphql.iter_mut().for_each(|e| at(&mut e.location));
+    r.dom_flows.iter_mut().for_each(|e| at(&mut e.location));
+    for l in &mut r.libraries {
+        for v in &mut l.version_evidence {
+            if let Some((a, b)) = v.span {
+                let (a2, b2) = (back(a), back(b));
+                v.span = Some((a2, b2.max(a2)));
+            }
+            if let Some(n) = v.provenance.strip_prefix('@').and_then(|n| n.parse::<u32>().ok()) {
+                v.provenance = format!("@{}", back(n));
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_text(
     file: &str,
     src: &str,
     opts: &Options,
@@ -292,6 +386,24 @@ fn run(
     if src.len() > opts.max_bytes {
         let why = size_message(src.len() as u64, info.encoding.starts_with("utf-16"), opts.max_bytes);
         return skip(report, info, "size-limit", why);
+    }
+
+    // Configuration files (`.env`, YAML, JSON, TOML, properties): read as configuration; their
+    // named values go to the secret rules. JSON that does not parse as JSON (JSONP served as
+    // `.json`) falls through to the JavaScript path.
+    if opts.language == LanguageChoice::Auto {
+        if let Some(kind) = config::kind(file) {
+            if let Some(candidates) = config::candidates(kind, src) {
+                info.language = kind.language().to_string();
+                if full {
+                    let lines = LineIndex::new(src);
+                    report.secrets = secrets::find_all(src, &lines, opts.show_secrets, &candidates, &[]);
+                    test_file_confidence(file, &mut report.secrets);
+                }
+                report.input = Some(info);
+                return Analysis { report, exports: ModuleTable::default(), needs: vec![], prior: Prior::default() };
+            }
+        }
     }
 
     let mut prof = Profile::new(file);
@@ -323,8 +435,10 @@ fn run(
         ));
         html_refs.extend(hs.external.into_iter().map(|url| ScriptRef { url, source: ScriptSource::HtmlTag }));
     }
-    let depth = input::bracket_depth(text);
+    let measured = input::nesting(text);
+    let depth = measured.brackets;
     info.nesting = Some(depth as u64);
+    info.expression_depth = Some(measured.cost as u64);
     if depth > opts.max_nesting {
         let hint = if opts.max_nesting < MAX_SAFE_NESTING {
             format!("; raise the limit with --max-nesting-depth (at most {MAX_SAFE_NESTING})")
@@ -333,11 +447,26 @@ fn run(
         };
         return skip(report, info, "nesting-limit", format!("bracket nesting {depth} exceeds {}{hint}", opts.max_nesting));
     }
+    // Operator, member, call and statement chains build trees as deep as brackets do, without
+    // any bracket (`a + a + …` 5 million times parses, then exhausts the stack): a fixed safety
+    // bound, whatever --max-nesting-depth says.
+    if measured.cost > MAX_SAFE_COST {
+        return skip(
+            report,
+            info,
+            "expression-depth",
+            format!(
+                "expression nesting (brackets plus operator, member and call chains) of about {} levels exceeds {MAX_SAFE_COST}, the deepest that can be analysed safely",
+                measured.cost
+            ),
+        );
+    }
 
     // Parse; on errors, a bounded retry: TypeScript when the text has TypeScript-only syntax
     // (auto mode, JavaScript-named input), then spaces for stray NUL characters. A retry is
     // kept only when it has fewer errors. The normal case is one parse.
     let (alloc_a, alloc_b, alloc_c) = (Allocator::default(), Allocator::default(), Allocator::default());
+    let mut alloc_d = Allocator::default();
     let mut source_type = plan.source_type;
     let mut parsed = Parser::new(&alloc_a, text, source_type).parse();
     let mut language = plan.language;
@@ -382,10 +511,56 @@ fn run(
             text = nul_fixed.as_str();
         }
     }
+    // A fatal syntax error (a truncated download, corrupted bytes) makes the parser give up and
+    // return no syntax tree at all, so even the intact code before the damage was never analysed.
+    // Salvage: parse the longest prefix that ends at a line break or `;` before the first error
+    // and parses without giving up (at most 8 bounded attempts, nearest cut first). Stages that
+    // read the raw text (secrets, banners) still see the whole file.
+    let errors_before_salvage = parsed.errors.len();
+    if parsed.panicked {
+        let first = parsed
+            .errors
+            .iter()
+            .filter_map(|e| e.labels.as_ref()?.first().map(|l| l.offset()))
+            .min()
+            .unwrap_or(0)
+            .min(text.len());
+        let head = &text.as_bytes()[..first];
+        let cuts: Vec<usize> = head.iter().enumerate().rev().filter(|(_, b)| **b == b'\n' || **b == b';').map(|(i, _)| i + 1).take(129).collect();
+        // nearest first, then exponentially further back
+        let mut tries: Vec<usize> = [0usize, 1, 2, 4, 8, 16, 32, 64, 128].iter().filter_map(|&k| cuts.get(k).copied()).collect();
+        tries.dedup();
+        tries.truncate(8);
+        let mut found = None;
+        for &cut in &tries {
+            let ok = {
+                let p = Parser::new(&alloc_d, &text[..cut], source_type).parse();
+                !p.panicked && !p.program.body.is_empty()
+            };
+            alloc_d.reset();
+            if ok {
+                found = Some(cut);
+                break;
+            }
+        }
+        if let Some(cut) = found {
+            let at = LineIndex::new(text).locate(first as u32);
+            info.diagnostics.push(input::diag(
+                "parse-salvage",
+                format!(
+                    "a syntax error at {}:{} stopped the parser; the {cut} bytes before it (of {}) were analysed, the rest only by the raw-text detectors",
+                    at.line,
+                    at.column,
+                    text.len()
+                ),
+            ));
+            parsed = Parser::new(&alloc_d, &text[..cut], source_type).parse();
+        }
+    }
     let src = text;
     let lines = LineIndex::new(src);
     info.language = language.to_string();
-    report.parse_errors = parsed.errors.len();
+    report.parse_errors = parsed.errors.len().max(errors_before_salvage);
     if report.parse_errors > 0 {
         info.status = AnalysisStatus::Partial;
         info.diagnostics.push(input::diag(
@@ -420,8 +595,9 @@ fn run(
     let mut summaries = init;
     let mut round = 0;
     prof.mark("bindings");
+    let request_uses = calls::request_uses(program, &bindings);
     let visitor = loop {
-        let mut v = calls::CallVisitor::new(&bindings, &lines, &summaries);
+        let mut v = calls::CallVisitor::new(&bindings, &lines, &summaries).with_requests(&request_uses);
         v.visit_program(program);
         round += 1;
         // Worth another round only if the summary of a function that is actually called
@@ -440,14 +616,17 @@ fn run(
     };
     prof.mark("calls");
     let exports = exports_of(&bindings, &visitor.summaries, &module_map);
-    let mut endpoints = visitor.out;
-    // A wrapper's own template (`{base}{path}`) is noise once its call sites resolved it.
+    // A wrapper's own template (`{base}{path}`) is noise once its call sites resolved it; so is
+    // a swept string that is the value of a constant a reported call was built from.
     let drop: BTreeSet<usize> = visitor
         .templates
         .iter()
         .filter(|(_, k)| visitor.instantiated.contains(k))
         .map(|(i, _)| *i)
+        .chain(visitor.consumed_sweeps())
         .collect();
+    let mut endpoints = visitor.out;
+    let nav_routes = visitor.nav_routes;
     let mut i = 0;
     endpoints.retain(|_| {
         i += 1;
@@ -464,7 +643,7 @@ fn run(
         prof.mark("graphql");
         report.dom_flows = dom::find_flows(program, &bindings, src, &lines);
         prof.mark("dom");
-        report.libraries = libs::find(program, src, &bindings, opts.lib_db.as_deref(), &opts.lib_policy);
+        report.libraries = libs::find(program, src, &bindings, opts.lib_db.as_deref(), opts.version_db.as_deref(), &opts.lib_policy);
     }
 
     prof.mark("libraries");
@@ -473,11 +652,30 @@ fn run(
     // link (`routerLink: "/about"`), not a server endpoint.
     drop_client_routes(&mut report.endpoints, &structure.out.routes);
     report.scripts = merge_scripts(visitor.scripts.into_iter().chain(structure.out.scripts).chain(html_refs));
-    report.routes = structure.out.routes.into_iter().collect();
+    let mut routes = structure.out.routes;
+    routes.extend(nav_routes);
+    report.routes = routes.into_iter().collect();
     report.public_path = structure.out.public_path;
     prof.mark("endpoints-merge");
     if full {
-        report.secrets = secrets::find(src, &lines, opts.show_secrets);
+        // Raw text plus the syntax tree's decoded, context-named values; credentials inside
+        // documentation comments are reported as examples.
+        let candidates = secret_values::candidates(program, &bindings, src, &lines);
+        prof.mark("secret-values");
+        if std::env::var_os("JSINTEL_PROFILE").is_some() {
+            let bytes: usize = candidates.iter().map(|c| c.name.len() + c.value.len() + 6).sum();
+            let comments: usize = program.comments.iter().map(|c| (c.span.end - c.span.start) as usize).sum();
+            eprintln!("jsintel-profile-secrets {file} candidates={} virtual_bytes={bytes} comment_bytes={comments} comments={}", candidates.len(), program.comments.len());
+        }
+        let doc_comments: Vec<(u32, u32)> = program
+            .comments
+            .iter()
+            .filter(|c| src.get(c.span.start as usize..c.span.end as usize).is_some_and(|t| DOC_MARKER.is_match(t)))
+            .map(|c| (c.span.start, c.span.end))
+            .collect();
+        prof.mark("doc-comments");
+        report.secrets = secrets::find_all(src, &lines, opts.show_secrets, &candidates, &doc_comments);
+        test_file_confidence(file, &mut report.secrets);
     }
     // Only real comments: library code often contains the text
     // `"//# sourceMappingURL=" + url` inside a string.
@@ -656,10 +854,147 @@ fn sfc_scripts(src: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
+/// Library findings in `src` alone (fingerprints, banners, version constants): parse, scopes,
+/// bindings and the library stage only.
+fn libraries_in(file: &str, src: &str, opts: &Options) -> Vec<jsintel_core::Library> {
+    let alloc = Allocator::default();
+    let st = input_plan(file, src, LanguageChoice::Auto).source_type;
+    let parsed = Parser::new(&alloc, src, st).parse();
+    if parsed.panicked {
+        return vec![];
+    }
+    let program = alloc.alloc(parsed.program);
+    let scoping = SemanticBuilder::new().build(program).semantic.into_scoping();
+    let module_map = modules::ModuleMap::scan(program, &scoping);
+    let cx = tpl::Cx { scoping: &scoping, modules: &module_map };
+    let table = ModuleTable::default();
+    let bindings = bindings::Bindings::collect(program, cx, &table);
+    libs::find(program, src, &bindings, opts.lib_db.as_deref(), opts.version_db.as_deref(), &opts.lib_policy)
+}
+
+/// Most bytes of one package's sources read for its version.
+const MAP_PACKAGE_BYTES: usize = 4 << 20;
+
+/// npm packages a source map's paths name (`node_modules/<name>/…`), with a version from the
+/// path (pnpm, Bun, Yarn stores), else from the package's own `package.json` when the map embeds
+/// it, else from the library detectors run on the package's embedded sources.
+pub fn sourcemap_libraries(json: &str, opts: &Options) -> Vec<jsintel_core::Library> {
+    let Ok(entries) = extract::sourcemap_entries(json) else { return vec![] };
+    #[derive(Default)]
+    struct Pkg<'e> {
+        files: usize,
+        path_versions: BTreeSet<String>,
+        manifest: Option<String>,
+        sources: Vec<&'e str>,
+    }
+    let mut pkgs: BTreeMap<String, Pkg> = BTreeMap::new();
+    for (path, content) in &entries {
+        let Some((name, version)) = extract::package_of(path) else { continue };
+        let p = pkgs.entry(name.clone()).or_default();
+        p.files += 1;
+        p.path_versions.extend(version);
+        let own_manifest = path.replace('\\', "/").ends_with(&format!("node_modules/{name}/package.json"));
+        match content {
+            Some(c) if own_manifest => {
+                p.manifest = serde_json::from_str::<serde_json::Value>(c).ok().and_then(|v| v.get("version")?.as_str().map(str::to_string));
+            }
+            Some(c) => p.sources.push(c.as_str()),
+            None => {}
+        }
+    }
+    let norm = |n: &str| n.to_ascii_lowercase().chars().filter(char::is_ascii_alphanumeric).collect::<String>();
+    pkgs.into_iter()
+        .map(|(name, p)| {
+            let mut evidence = format!("source map: {} file(s) under node_modules/{name}/", p.files);
+            let (version, how, detector) = if p.path_versions.len() == 1 {
+                (p.path_versions.iter().next().cloned(), "package store path (pnpm, Bun or Yarn)".to_string(), "sourcemap_path")
+            } else if let Some(v) = p.manifest.clone() {
+                (Some(v), "its package.json, embedded in the map".to_string(), "sourcemap_manifest")
+            } else if !p.sources.is_empty() {
+                let mut text = String::new();
+                for s in &p.sources {
+                    if text.len() + s.len() > MAP_PACKAGE_BYTES {
+                        break;
+                    }
+                    text.push_str(s);
+                    text.push('\n');
+                }
+                let found = libraries_in(&format!("{name}.js"), &text, opts).into_iter().find(|l| norm(&l.name) == norm(&name) && l.version != "unknown");
+                match found {
+                    Some(l) => (Some(l.version.clone()), format!("its embedded sources ({})", l.evidence), "sourcemap_sources"),
+                    None => (None, String::new(), ""),
+                }
+            } else {
+                (None, String::new(), "")
+            };
+            if p.path_versions.len() > 1 {
+                evidence.push_str(&format!("; several versions in package paths: {}", p.path_versions.iter().cloned().collect::<Vec<_>>().join(", ")));
+            }
+            let exact = version.is_some();
+            let version = version.unwrap_or_else(|| "unknown".into());
+            evidence.push_str(&format!("; version: {}", if exact { how.as_str() } else { "not stated" }));
+            jsintel_core::Library {
+                advisories: if exact { libs::advisories(&name, &version) } else { vec![] },
+                advisories_from: "built-in".into(),
+                version_status: Some(if exact { "exact" } else { "unknown" }.into()),
+                version_policy: Some(opts.lib_policy.label()),
+                version_candidates: vec![],
+                version_evidence: if exact {
+                    vec![jsintel_core::VersionEvidence {
+                        detector: detector.into(),
+                        family: "explicit_path".into(),
+                        status: "candidate".into(),
+                        candidates: vec![version.clone()],
+                        provenance: "sourcemap".into(),
+                        attribution: "verified".into(),
+                        span: None,
+                        details: how,
+                    }]
+                } else {
+                    vec![]
+                },
+                version_abstained: vec![],
+                possible_advisories: vec![],
+                includes: vec![],
+                identity_basis: vec!["sourcemap-path".into()],
+                // not measured on the development benchmark: no level
+                identity_confidence: None,
+                name_source: Some("sourcemap-path".into()),
+                name,
+                version,
+                evidence,
+            }
+        })
+        .collect()
+}
+
+/// Adds `add` to `into`: a library already there keeps its name and decision, gains the other
+/// evidence, and takes the other version when its own is unknown.
+pub fn merge_libraries(into: &mut Vec<jsintel_core::Library>, add: Vec<jsintel_core::Library>) {
+    for l in add {
+        match into.iter_mut().find(|x| x.name == l.name) {
+            Some(x) => {
+                if x.version == "unknown" && l.version != "unknown" {
+                    x.version = l.version.clone();
+                    x.version_status = l.version_status.clone();
+                    x.advisories = l.advisories.clone();
+                    x.version_candidates.clear();
+                    x.possible_advisories.clear();
+                }
+                x.version_evidence.extend(l.version_evidence);
+                x.evidence = format!("{}; {}", x.evidence, l.evidence);
+            }
+            None => into.push(l),
+        }
+    }
+}
+
 /// Remove low-confidence string hits that are known client-side routes.
 pub fn drop_client_routes<'a>(endpoints: &mut Vec<Endpoint>, routes: impl IntoIterator<Item = &'a String> + Clone) {
+    // `admin/checkouts/create` written in a nested route object is the route `/admin/checkouts/create`
     endpoints.retain(|e| {
-        e.source != "string" || !routes.clone().into_iter().any(|r| r != "/" && *r == e.url)
+        e.source != "string"
+            || !routes.clone().into_iter().any(|r| r != "/" && (*r == e.url || r.trim_start_matches('/') == e.url.trim_start_matches('/') && e.url.contains('/')))
     });
 }
 
@@ -711,6 +1046,39 @@ fn merge(found: Vec<Endpoint>) -> Vec<Endpoint> {
         .filter_map(|k| by_key.remove(&k))
         .filter(|e| e.method.is_some() || !called.contains(&e.url))
         .collect()
+}
+
+/// A path under a test, fixture, mock, example or demo folder, or a `*.test.js` / `*.spec.js` /
+/// `*.stories.js` file (also inside a source map: `app.js.map!webpack:///./src/__tests__/x.js`).
+fn test_file(file: &str) -> bool {
+    const DIRS: &[&str] = &["test", "tests", "__tests__", "spec", "specs", "__mocks__", "mocks", "__fixtures__", "fixtures", "example", "examples", "demo", "demos"];
+    let lower = file.to_ascii_lowercase();
+    let name = lower.rsplit(['/', '\\', '!']).next().unwrap_or("");
+    lower.split(['/', '\\', '!']).any(|seg| DIRS.contains(&seg))
+        || [".test.", ".spec.", ".stories.", "_test.", "-test."].iter().any(|m| name.contains(m))
+}
+
+/// Secrets in test and example files: one confidence level lower, said in the note.
+fn test_file_confidence(file: &str, secrets: &mut [jsintel_core::Secret]) {
+    if !test_file(file) {
+        return;
+    }
+    for s in secrets {
+        let lowered = secrets::down(s.confidence);
+        if lowered != s.confidence {
+            s.confidence = lowered;
+            let why = "confidence lowered: in a test or example file";
+            s.note = Some(match s.note.take() {
+                Some(n) => format!("{n}; {why}"),
+                None => why.to_string(),
+            });
+        }
+    }
+}
+
+/// Lower-case hex SHA-256 of `bytes`, as reports state it.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {

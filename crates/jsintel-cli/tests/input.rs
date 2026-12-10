@@ -493,3 +493,77 @@ fn library_version_policy_flags() {
     );
     assert!(o.stdout.contains("possible: if 1.12.4"), "{}", o.stdout);
 }
+
+#[test]
+fn directories_are_walked_for_every_parsed_language() {
+    let t = Tmp::new("walk");
+    t.file("a.js", "fetch('/api/js');");
+    t.file("b.ts", "const n: number = 1; fetch('/api/ts');");
+    t.file("c.tsx", "const C = (p: {id: string}) => <a onClick={() => fetch('/api/tsx')} />;");
+    t.file("d.vue", "<template><a/></template><script>fetch('/api/vue')</script>");
+    t.file("e.html", "<!doctype html><script>fetch('/api/html')</script>");
+    t.file("types.d.ts", "declare const x: string;");
+    t.file("notes.txt", "fetch('/api/txt')");
+    let dir = t.0.display().to_string();
+    let names = |o: &Out| {
+        let mut v: Vec<String> = o.reports.iter().map(|r| r["file"].as_str().unwrap().rsplit('/').next().unwrap().to_string()).collect();
+        v.sort();
+        v
+    };
+    let o = jsonl(&[], &[&dir]);
+    assert_eq!(names(&o), ["a.js", "b.ts", "c.tsx", "d.vue", "e.html"], "{}", o.stderr);
+    let found: Vec<String> = o.reports.iter().flat_map(|r| urls(r)).map(|(u, _)| u).collect();
+    for u in ["/api/js", "/api/ts", "/api/tsx", "/api/vue", "/api/html"] {
+        assert!(found.iter().any(|f| f == u), "{u} not in {found:?}");
+    }
+    // --ext replaces the list (0.1 behaviour: JavaScript only)
+    let o = jsonl(&["--ext", "js,.MJS"], &[&dir]);
+    assert_eq!(names(&o), ["a.js"]);
+    // explicitly named files are always analysed
+    let o = jsonl(&["--ext", "js"], &[&t.file("x.ts", "fetch('/api/x');")]);
+    assert_eq!(names(&o), ["x.ts"]);
+    assert_eq!(jsonl(&["--ext", ","], &[&dir]).code, 2);
+}
+
+/// A local file's source map names the bundled packages (versions from a pnpm store path or a
+/// bundled package.json) and recovers the application's original sources.
+#[test]
+fn local_source_maps() {
+    let t = Tmp::new("maps");
+    t.file("app.js", "!function(){fetch(\"/x\")}();\n//# sourceMappingURL=app.js.map\n");
+    let map = serde_json::json!({
+        "version": 3,
+        "sources": [
+            "webpack:///./src/api.js",
+            "webpack:///./node_modules/.pnpm/react-dom@18.2.0_react@18.2.0/node_modules/react-dom/index.js",
+            "webpack:///./node_modules/axios/lib/env/data.js",
+            "webpack:///./node_modules/axios/package.json"
+        ],
+        "sourcesContent": [
+            "export const getUser = id => fetch(`/api/v2/users/${id}`);",
+            "module.exports = 1;",
+            "export const VERSION = \"1.6.2\";",
+            "{\"name\":\"axios\",\"version\":\"1.6.2\"}"
+        ],
+        "mappings": ""
+    });
+    t.file("app.js.map", map.to_string());
+    let dir = t.0.display().to_string();
+    let o = jsintel(&["-f", "jsonl", &dir]);
+    let app = o.reports.iter().find(|r| r["file"].as_str().unwrap().ends_with("app.js")).expect("app.js report");
+    let libs: Vec<(String, String)> = app["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (l["name"].as_str().unwrap().to_string(), l["version"].as_str().unwrap().to_string()))
+        .collect();
+    assert!(libs.contains(&("react-dom".into(), "18.2.0".into())), "{libs:?}");
+    assert!(libs.contains(&("axios".into(), "1.6.2".into())), "{libs:?}");
+    let orig = o.reports.iter().find(|r| r["file"].as_str().unwrap().ends_with("!webpack:///./src/api.js")).expect("original source");
+    assert_eq!(orig["endpoints"][0]["url"], "/api/v2/users/{id}");
+    // vendor sources are not analysed by default; --no-sourcemaps reads no map
+    assert_eq!(o.reports.len(), 2);
+    let off = jsintel(&["-f", "jsonl", "--no-sourcemaps", &dir]);
+    assert_eq!(off.reports.len(), 1);
+    assert!(off.reports[0]["libraries"].as_array().is_none_or(|a| a.is_empty()));
+}

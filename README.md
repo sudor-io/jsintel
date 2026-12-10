@@ -75,6 +75,19 @@ totals line.
 ./target/release/jsintel -f jsonl -c medium dist/      # JSONL, medium+ confidence only
 ```
 
+Source maps next to local files are read: the `.map` a file references (a relative path or
+`file:`; nothing is fetched), an inline map, `<file>.map` when the file references none, or a
+`.map` given by name. The npm packages its paths name (`node_modules/<name>/…`) join the
+file's libraries, with exact versions from pnpm/Bun/Yarn store paths or an embedded
+`package.json`; the application's original sources are analysed as `<map>!<path>`
+(`--include-vendor` adds the vendor sources, `--no-sourcemaps` reads no map).
+
+Obfuscated files are decoded before analysis: javascript-obfuscator string arrays (base64 or
+RC4, rotated, behind aliases and wrapper functions; the rotation is verified with the
+obfuscator's own checksum, so a wrong decoding is never used) and Dean Edwards' packer
+(`eval(function(p,a,c,k,e,d){…})`). Findings come from the decoded text, locations from the
+original; the report's `input.diagnostics` says what was decoded (`deobfuscated`).
+
 ## Crawl a site (only targets you're authorised to test)
 
 ```bash
@@ -103,10 +116,10 @@ minification removed.
 | `--scope-file FILE` | | Program scope as JSON: `roots`, `include_exact/suffixes/globs`, `exclude_exact/suffixes/globs`, `require_include`; exclusions win, redirects included |
 | `-H "Name: value"` | | Extra request header (repeatable) |
 | `--no-guess-maps` | | Don't try `<script>.map` |
-| `--include-vendor` | | Also analyse node_modules sources from maps |
+| `--include-vendor` | | Also analyse node_modules sources from maps (crawl and local maps) |
 | `--osv` | off | Look library versions up in [OSV](https://osv.dev) (sends package names and versions to api.osv.dev) |
 | `--osv-db PATH` | | Offline advisory lookup in an OSV export on disk (nothing is sent anywhere) |
-| `--lib-db PATH` | | Offline library release database built with `tools/libfp/releases.py`: one more piece of version evidence; it never overrides a version the file states |
+| `--lib-db PATH` | `$JSINTEL_LIB_DB` | Offline version database: built with `tools/libfp/versions_db.py` (function and string features of every selected release; releases that fit equally stay candidates; a stated version the code contradicts becomes a conflict), or the older `tools/libfp/releases.py` JSON. It never silently replaces a version the file states |
 
 Webpack chunks often call code from other chunks (`n(1).client.get(…)`). Each chunk's
 module exports are collected during the crawl, and chunks that use modules from
@@ -132,7 +145,8 @@ input could overflow the stack, which aborts the process instead of failing clea
 **Status.** Every JSON report has an `input` object: `status` (`complete`, `partial`,
 `skipped`, `failed`), `encoding`, `language`, the limits, the measured nesting and
 `diagnostics` (`size-limit`, `nesting-limit`, `lossy-decoding`, `encoding-guessed`,
-`html-content`, `language-fallback`, `nul-recovered`, `parse-errors`, `read-error`). `partial`
+`html-content`, `language-fallback`, `nul-recovered`, `parse-errors`, `read-error`,
+`deobfuscated`). `partial`
 means findings are usable but something may be missing (parse errors, undecodable bytes, a
 stray NUL replaced by a space to parse). Columns are UTF-8 byte offsets in the decoded text;
 for UTF-16 input line numbers match the file, columns do not.
@@ -143,6 +157,24 @@ example the only input could not be read), `2` invalid invocation, `3` changes i
 precedence over 3.
 
 ## Library versions
+
+**Identity.** String fingerprints for 49 hand-picked libraries (`tools/libfp/build.py`) and
+for about 3 200 npm packages chosen by a fixed rule from public popularity data
+(`tools/libfp/coverage.py`, `popular.py`: jsDelivr's top 2 000; npm's high-impact packages
+that declare a browser build, or only a bundler `module` entry; and dependencies that many of
+them pull in); literals taken from the syntax tree of four releases' CDN file and bundle,
+unique as substrings across all packages' files, plus function fingerprints (the order of
+property operations per function) unique to a package. Banner comments name any package.
+
+**Relations.** A package found inside or next to a detected package that includes it — a
+dependency its releases declare (npm metadata), or code its own published builds carry
+(select2's AMD loader, Chart.js's colour package) — is reported under it, in `includes`, with
+its own version and advisories, not as a separate library. Packages released in lockstep with
+an umbrella (`@vue/runtime-core` with `vue`) are reported as the umbrella. A banner naming a
+package whose code is not in the file, directly before another library's code, is noted on
+that library instead. Each finding states what identified it (`identity_basis`) and a
+measured confidence level for that kind of evidence (`identity_confidence`: high, medium,
+low).
 
 Each detector (banner comment, AST version constant, three.js revision, version phrase,
 learned version assignment, nearest version literal, optional release database) reports
@@ -196,9 +228,10 @@ redirects can't leave the scope.
 | Client routes | Router configs incl. nested `children` (`/admin/users/:id`), Next.js pages |
 | GraphQL | Operations and variables from `gql` templates, query strings, precompiled Apollo documents, persisted-query hashes |
 | DOM XSS hints | `location.*`, `document.referrer`, `window.name`, postMessage data → `innerHTML`, `eval`, `document.write`, jQuery `.html()`, `location =`, `dangerouslySetInnerHTML` …, also through function parameters (`via render()`) (for review, not confirmed bugs) |
-| Libraries | Versions from banners and constants; advisories from a small built-in table, or from OSV with `--osv` |
+| Libraries | ~3 300 packages by fingerprint, any by banner or source-map path; bundled dependencies reported under the package that includes them; versions from banners, header comments, constants (also through minified variables: `t.VERSION=e`); advisories from a small built-in table, or from OSV with `--osv` / `--osv-db` |
+| Obfuscated code | javascript-obfuscator string arrays and Dean Edwards' packer decoded before analysis |
 | String sweep | Other path-like strings (low confidence) |
-| Secrets | AWS, Google, GitHub, Slack, Stripe, SendGrid, JWT, private keys (with key material), credential-named variables/properties/headers (`apiKey`, `X-…-DeveloperKey`, `Ocp-Apim-Subscription-Key`), credentials in URLs (`?api_key=…`); one finding per value per file, notes for public-by-design keys, JWT claims decoded (Supabase `anon` vs `service_role`); redacted unless `--show-secrets` |
+| Secrets | AWS, Google, GitHub, Slack, Stripe, SendGrid, JWT, private keys (with key material), credential-named variables/properties/headers (`apiKey`, `X-…-DeveloperKey`, `Ocp-Apim-Subscription-Key`), credentials in URLs (`?api_key=…`); one finding per value per file, notes for public-by-design keys, JWT claims decoded (Supabase `anon` vs `service_role`); confidence raised for a value sent in a credential header (`Authorization`, `X-Api-Key`, also `"Bearer " + token`), lowered for test/example names and files, with the reason in the note; redacted unless `--show-secrets` |
 
 URL building is resolved through constants, object paths, template literals, `+`,
 `.concat()` and `encodeURIComponent`, with scope-aware variable resolution. Anything

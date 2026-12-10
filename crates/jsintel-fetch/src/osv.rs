@@ -153,7 +153,12 @@ pub fn apply(libs: &mut [Library], adv: &Advisories) {
 pub fn apply_from(libs: &mut [Library], adv: &Advisories, source: &str) {
     // Only exact versions: an unknown or undecided version has no advisory answer, and an
     // empty OSV answer for it must not read as "no known vulnerabilities".
-    for l in libs.iter_mut().filter(|l| l.version_is_exact()) {
+    for l in libs.iter_mut() {
+        // packages a library includes are findings too
+        apply_from(&mut l.includes, adv, source);
+        if !l.version_is_exact() {
+            continue;
+        }
         if let Some(list) = adv.get(&(l.name.clone(), l.version.clone())) {
             l.advisories = list.clone();
             l.advisories_from = source.into();
@@ -161,10 +166,13 @@ pub fn apply_from(libs: &mut [Library], adv: &Advisories, source: &str) {
     }
 }
 
-/// Unique (name, version) pairs of libraries whose version is exact.
+/// Unique (name, version) pairs of libraries (and the packages they include) whose version is
+/// exact.
 pub fn unique<'a>(libs: impl IntoIterator<Item = &'a Library>) -> Vec<(String, String)> {
     libs.into_iter()
-        .filter(|l| l.version_is_exact())
+        .flat_map(Library::with_included)
+        // a name only as a banner wrote it could be another npm package's: no lookups for it
+        .filter(|l| l.version_is_exact() && l.name_source.as_deref() != Some("banner-unverified"))
         .map(|l| (l.name.clone(), l.version.clone()))
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -179,6 +187,7 @@ mod tests {
         Library {
             name: "jquery".into(),
             version: version.into(),
+            name_source: None,
             evidence: String::new(),
             advisories: vec!["built-in advisory".into()],
             advisories_from: "built-in".into(),
@@ -188,7 +197,18 @@ mod tests {
             version_evidence: vec![],
             version_abstained: vec![],
             possible_advisories: vec![],
+            includes: vec![],
+            identity_basis: vec![],
+            identity_confidence: None,
         }
+    }
+
+    #[test]
+    fn unverified_banner_names_are_not_looked_up() {
+        let mut l = lib("1.2.3", Some("exact"));
+        l.name_source = Some("banner-unverified".into());
+        assert!(unique([&l]).is_empty());
+        assert_eq!(unique([&lib("1.2.3", Some("exact"))]).len(), 1);
     }
 
     #[test]

@@ -43,6 +43,81 @@ pub fn is_vendor_source(path: &str) -> bool {
         || p.starts_with("\u{0}")
 }
 
+/// Every source of a map, vendor code included: (path with the source root, content if the map
+/// embeds it).
+pub fn sourcemap_entries(json: &str) -> Result<Vec<(String, Option<String>)>, String> {
+    let raw: RawMap = serde_json::from_str(json).map_err(|e| format!("invalid source map: {e}"))?;
+    let mut out = Vec::new();
+    flatten_all(raw, &mut out, 0);
+    Ok(out)
+}
+
+fn flatten_all(raw: RawMap, out: &mut Vec<(String, Option<String>)>, depth: u8) {
+    if depth > 4 {
+        return;
+    }
+    let root = raw.source_root.unwrap_or_default();
+    for (i, src) in raw.sources.into_iter().enumerate() {
+        if let Some(path) = src {
+            out.push((format!("{root}{path}"), raw.sources_content.get(i).cloned().flatten()));
+        }
+    }
+    for s in raw.sections {
+        if let Some(Ok(m)) = s.map.map(serde_json::from_value::<RawMap>) {
+            flatten_all(m, out, depth + 1);
+        }
+    }
+}
+
+/// Build tools whose runtime glue sits under `node_modules` in a map: not a dependency of the
+/// application.
+const BUILD_TOOLS: &[&str] = &["webpack", "vite", "rollup", "parcel", "esbuild", "@rollup", "@vitejs", "@parcel"];
+
+fn npm_name_ok(n: &str) -> bool {
+    let body = n.strip_prefix('@').map_or(n, |r| r.split_once('/').map_or("", |(s, p)| if s.is_empty() || p.is_empty() { "" } else { p }));
+    !body.is_empty()
+        && n.len() <= 214
+        && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._~@/".contains(&b))
+        && !body.starts_with(['.', '_'])
+}
+
+fn version_ok(v: &str) -> bool {
+    let core = v.split(['-', '+']).next().unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The npm package a source-map path is a file of (`webpack:///./node_modules/axios/lib/x.js`
+/// → axios; the innermost `node_modules` counts), and its version when the path states one: pnpm
+/// and Bun stores (`node_modules/.pnpm/axios@1.6.2/node_modules/axios/…`, scopes written
+/// `@scope+name@1.0.0`, peer suffixes `_react@18.2.0` / `(react@18.2.0)` ignored) and Yarn
+/// caches (`.yarn/cache/axios-npm-1.6.2-<checksum>-<key>.zip/node_modules/axios/…`).
+pub fn package_of(path: &str) -> Option<(String, Option<String>)> {
+    let p = path.replace('\\', "/");
+    let i = p.rfind("node_modules/")?;
+    let rest = &p[i + "node_modules/".len()..];
+    let mut segs = rest.split('/');
+    let first = segs.next()?;
+    let name = if first.starts_with('@') { format!("{first}/{}", segs.next()?) } else { first.to_string() };
+    // a file must follow the package directory
+    if !npm_name_ok(&name) || segs.next().is_none_or(str::is_empty) || BUILD_TOOLS.iter().any(|t| name == *t || name.starts_with(&format!("{t}/"))) {
+        return None;
+    }
+    let store = p[..i].trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let enc = name.replace('/', "+");
+    let version = if let Some(v) = store.strip_prefix(&format!("{enc}@")) {
+        // pnpm / Bun: `<name>@<version>[_peers|(peers)]`
+        Some(v.split(['_', '(']).next().unwrap_or(v).to_string())
+    } else if let Some(v) = store.strip_suffix(".zip").and_then(|z| z.split_once("-npm-")).filter(|(n, _)| *n == name.trim_start_matches('@').replace('/', "-")) {
+        // Yarn: `<ident>-npm-<version>-<checksum>-<key>.zip`
+        let parts: Vec<&str> = v.1.rsplitn(3, '-').collect();
+        parts.get(2).map(|s| s.to_string())
+    } else {
+        None
+    };
+    Some((name, version.filter(|v| version_ok(v))))
+}
+
 /// Recover original sources from a source map. Entries without `sourcesContent`
 /// can't be recovered statically and are skipped.
 pub fn sourcemap_sources(json: &str, include_vendor: bool) -> Result<Vec<OriginalSource>, String> {
@@ -179,6 +254,29 @@ pub fn html_scripts(html: &str) -> HtmlScripts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_from_map_paths() {
+        assert_eq!(package_of("webpack:///./node_modules/axios/lib/core/Axios.js"), Some(("axios".into(), None)));
+        assert_eq!(package_of("webpack://app/node_modules/@sentry/browser/esm/index.js"), Some(("@sentry/browser".into(), None)));
+        assert_eq!(package_of("../node_modules/a/node_modules/b/index.js"), Some(("b".into(), None)));
+        assert_eq!(
+            package_of("node_modules/.pnpm/react-dom@18.2.0_react@18.2.0/node_modules/react-dom/cjs/react-dom.production.min.js"),
+            Some(("react-dom".into(), Some("18.2.0".into())))
+        );
+        assert_eq!(
+            package_of("node_modules/.pnpm/@vue+shared@3.4.21/node_modules/@vue/shared/dist/shared.esm-bundler.js"),
+            Some(("@vue/shared".into(), Some("3.4.21".into())))
+        );
+        assert_eq!(
+            package_of(".yarn/cache/lodash-npm-4.17.21-6382451519-eb835a2e51.zip/node_modules/lodash/lodash.js"),
+            Some(("lodash".into(), Some("4.17.21".into())))
+        );
+        assert_eq!(package_of("node_modules/webpack/buildin/global.js"), None);
+        assert_eq!(package_of("node_modules/.vite/deps/vue.js"), None);
+        assert_eq!(package_of("src/node_modules_helper.js"), None);
+        assert_eq!(package_of("node_modules/axios"), None);
+    }
 
     #[test]
     fn sourcemap_recovers_app_sources_only() {

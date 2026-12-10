@@ -265,3 +265,83 @@ fn reports_saved_by_0_1_still_load() {
     let l: Library = serde_json::from_str(&old.replace("3.4.1", "unknown")).unwrap();
     assert!(!l.version_is_exact());
 }
+
+/// Two copies of one library concatenated in one bundle, each with its own banner: two
+/// instances, each with its own version (not one conflict).
+#[test]
+fn two_copies_with_their_own_banners_are_two_instances() {
+    let copy = |v: &str| format!("/*! jQuery v{v} | (c) OpenJS Foundation */\nvar S=function(){{}};S.fn=S.prototype={{jquery:\"{v}\",constructor:S}};\n");
+    let src = format!("{}{}", copy("1.12.4"), copy("3.7.1"));
+    let r = run_with(&src, &Options::default());
+    let mut got: Vec<(String, Option<String>)> =
+        r.libraries.iter().filter(|l| l.name == "jquery").map(|l| (l.version.clone(), l.version_status.clone())).collect();
+    got.sort();
+    assert_eq!(got, [("1.12.4".to_string(), Some("exact".to_string())), ("3.7.1".to_string(), Some("exact".to_string()))]);
+}
+
+/// lodash's real banner states no version (`var VERSION` does): the banner still identifies it.
+#[test]
+fn a_versionless_licence_banner_identifies_the_library() {
+    let src = "/**\n * @license\n * Lodash <https://lodash.com/>\n * Released under MIT license <https://lodash.com/license>\n */\n(function(){ var x = 1; })();";
+    let r = run_with(src, &Options::default());
+    let l = lib(&r, "lodash");
+    assert_eq!((l.version.as_str(), l.version_status.as_deref()), ("unknown", Some("unknown")));
+    // a comment that merely mentions a library is not a banner
+    let r = run_with("// lodash is used for debounce below\nvar y = 2;", &Options::default());
+    assert!(r.libraries.is_empty(), "{:?}", r.libraries);
+}
+
+#[test]
+fn another_package_named_after_a_library_is_not_that_library() {
+    for header in ["/*!\n  * vue-router v4.4.2\n  * @license MIT\n  */", "/*\n * jQuery Easing v1.4.1 - http://gsgd.co.uk/sandbox/jquery/easing/\n * Open source under the BSD License.\n */"] {
+        let r = run_with(&format!("{header}\nvar z = 3;"), &Options::default());
+        assert!(r.libraries.iter().all(|l| l.name != "vue" && l.name != "jquery"), "{header}: {:?}", r.libraries);
+    }
+}
+
+/// Libraries outside the fingerprint table are still identified by a standard banner.
+#[test]
+fn any_librarys_banner_names_it_and_its_version() {
+    let cases = [
+        ("/*! Swiper 11.1.9 | https://swiperjs.com | MIT License */\nvar a=1;", "swiper", "11.1.9"),
+        ("/*! numeral.js v2.0.6 | (c) 2012 Adam Draper | MIT */\nvar a=1;", "numeral", "2.0.6"),
+        ("/**\n * @license sweetalert2 v11.4.8\n * Released under the MIT License.\n */\nvar a=1;", "sweetalert2", "11.4.8"),
+        ("/*!\n * Pikaday v1.8.2 - lightweight date picker\n * Copyright 2014 David Bushell\n */\nvar a=1;", "pikaday", "1.8.2"),
+    ];
+    for (src, name, version) in cases {
+        let r = run_with(src, &Options::default());
+        let l = lib(&r, name);
+        assert_eq!((l.version.as_str(), l.version_status.as_deref()), (version, Some("exact")), "{src}");
+    }
+    // a banner's spelling of a known package is that package (and verified): `Lo-Dash`,
+    // `UAParser.js`
+    for (src, name) in [
+        ("/*! Lo-Dash v2.4.1 | lodash.com/license */\nvar a=1;", "lodash"),
+        ("/*! UAParser.js v1.0.37 | MIT */\nvar a=1;", "ua-parser-js"),
+    ] {
+        let r = run_with(src, &Options::default());
+        let l = lib(&r, name);
+        assert_eq!(l.name_source, None, "{src}: {:?}", r.libraries);
+    }
+    // sentences and non-banner comments are not libraries
+    for src in ["/*! To use 10px in 4.0.0 set the base font size */\nvar a=1;", "// see v2.0.0 for details\nvar b=2;", "/* Version 1.2.3 */ var c=3;"] {
+        let r = run_with(src, &Options::default());
+        assert!(r.libraries.is_empty(), "{src}: {:?}", r.libraries);
+    }
+}
+
+/// A version set on an object named after the library attributes itself (`Sortable.version`,
+/// `Sortable['version']`), also under a licence banner without a version.
+#[test]
+fn self_named_version_assignments() {
+    for set in ["Sortable.version = '0.7.1';", "Sortable['version'] = '0.7.1';"] {
+        let src = format!("/**!\n * Sortable\n * @license MIT\n */\n(function () {{ function Sortable() {{}} {set} }})();");
+        let r = run_with(&src, &Options::default());
+        let l = lib(&r, "sortablejs");
+        assert_eq!((l.version.as_str(), l.version_status.as_deref()), ("0.7.1", Some("exact")), "{src}: {:?}", r.libraries);
+    }
+    // two different self-named versions: no single answer
+    let src = "/**!\n * Sortable\n * @license MIT\n */\nSortable.version = '0.7.1'; Sortable.version = '1.2.0';";
+    let r = run_with(src, &Options::default());
+    assert_ne!(lib(&r, "sortablejs").version_status.as_deref(), Some("exact"));
+}

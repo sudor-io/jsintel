@@ -35,7 +35,7 @@ STRING = re.compile(r"""'((?:[^'\\\n]|\\.){10,160})'|"((?:[^"\\\n]|\\.){10,160})
 VERSION_LIT = re.compile(r"""([A-Za-z_$][\w$]*)["']?\s*[:=]\s*["'](v?%s)["']""")
 # Getter forms: `{key:"version",get:function(){return"1.5.1"}}` (compiled classes) and
 # `get version(){return"1.5.1"}`.
-VERSION_GETTER = re.compile(r"""key\s*:\s*["']([A-Za-z_$][\w$]*)["']\s*,\s*get\s*:\s*function\s*\(\)\s*\{\s*return\s*["'](v?%s)["']"""
+VERSION_GETTER = re.compile(r"""key\s*:\s*["']([A-Za-z_$][\w$]*)["']\s*,\s*get\s*:\s*function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\)\s*\{\s*return\s*["'](v?%s)["']"""
                             r"""|\bget\s+([A-Za-z_$][\w$]*)\s*\(\)\s*\{\s*return\s*["'](v?%s)["']""")
 # Words right before a version in a comment or message: "TinyMCE version 7.1.2",
 # "in hls.js version 1.5.1", "showdown v 1.8.4".

@@ -300,17 +300,103 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     Ok(v)
 }
 
-/// Maximum `([{` nesting outside strings and comments, counting the expressions inside
-/// template literals (`${ … }`), which can nest too. Regular-expression literals are not
-/// recognised: brackets inside them are counted, which can only over-count.
+/// Maximum `([{` nesting outside strings, comments, template text and regular-expression
+/// literals, counting the expressions inside template literals (`${ … }`), which can nest too.
+/// See [`nesting`].
 pub fn bracket_depth(src: &str) -> usize {
+    nesting(src).brackets
+}
+
+/// What the pre-parse scan measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Nesting {
+    /// Deepest `([{` / `${` nesting (code only).
+    pub brackets: usize,
+    /// Estimated stack cost of the deepest syntax-tree path, in bracket levels: brackets plus
+    /// the unbracketed chains on the path (`a + a + …`, `a ? b : c ? …`, `a => b => …`,
+    /// `new new …`, `a.b.c…`, `f()()…`, `if (x) if (y) …`, prefix operators), which build
+    /// equally deep trees without any bracket. A chain link costs a third of a bracket level
+    /// (measured: the costliest chains, `=>` and `new`, abort at about 3× the depth of the
+    /// costliest bracket, `{a: {a: …}}`, on the analysis stack).
+    pub cost: usize,
+}
+
+/// Unbracketed chain links per bracket level of stack cost (see [`Nesting::cost`]).
+const CHAIN_LINKS_PER_LEVEL: usize = 3;
+
+/// Keywords after which `/` starts a regular expression and which do not end an operand.
+const OPERATOR_WORDS: &[&[u8]] = &[
+    b"return", b"typeof", b"instanceof", b"in", b"of", b"new", b"delete", b"void", b"throw", b"case", b"do", b"else",
+    b"yield", b"await",
+];
+/// Keywords that nest the following statement or operand (one link each).
+const NESTING_WORDS: &[&[u8]] = &[b"new", b"typeof", b"void", b"delete", b"await", b"yield", b"in", b"instanceof"];
+/// Statement keywords whose body is a nested statement: `if (a) if (b) …` and `else if` chains
+/// nest without brackets *across lines*, so they are counted until the next `;`.
+const CONTROL_WORDS: &[&[u8]] = &[b"if", b"else", b"for", b"while", b"with", b"do"];
+
+/// Pre-parse scan (one pass, no recursion): bracket nesting and the stack-cost estimate of the
+/// deepest path, so inputs that would exhaust the analysis stack are skipped instead of
+/// aborting the process. Strings, comments, template text and regular-expression literals
+/// are skipped; brackets inside a regular expression's character class do not count, its
+/// groups do. Conservative by design: every operator character counts as a link.
+pub fn nesting(src: &str) -> Nesting {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Prev {
+        /// Start, an operator or an opening bracket: `/` starts a regular expression.
+        Operator,
+        /// An operand ended (name, literal, `)`, `]`, `}`): `/` divides, `(` calls.
+        Operand,
+        /// After `.`: the next word is a property name, even if it is a keyword.
+        Dot,
+    }
+    struct Level {
+        chain: usize,
+        control: usize,
+        /// Opened by `${` of a template literal.
+        template: bool,
+    }
     let b = src.as_bytes();
-    let (mut i, mut depth, mut max) = (0usize, 0usize, 0usize);
-    // For each open `${`: its depth; the `}` that brings the depth back to it resumes the
-    // template text.
-    let mut templates: Vec<usize> = Vec::new();
-    // Scan a template literal's text from `i` (after the opening backtick or the `}` of an
-    // expression) to its end (false) or the next `${` (true).
+    let mut levels: Vec<Level> = vec![Level { chain: 0, control: 0, template: false }];
+    let (mut i, mut prev) = (0usize, Prev::Operator);
+    // Running sums over `levels`, so the cost is O(1) per token.
+    let (mut links, mut max_brackets, mut max_cost) = (0usize, 0usize, 0usize);
+    let cost = |levels: &Vec<Level>, links: usize, extra: usize| levels.len() - 1 + extra + links.div_ceil(CHAIN_LINKS_PER_LEVEL);
+    macro_rules! link {
+        () => {{
+            if let Some(l) = levels.last_mut() {
+                l.chain += 1;
+            }
+            links += 1;
+            max_cost = max_cost.max(cost(&levels, links, 0));
+        }};
+    }
+    macro_rules! control_link {
+        () => {{
+            if let Some(l) = levels.last_mut() {
+                l.control += 1;
+            }
+            links += 1;
+            max_cost = max_cost.max(cost(&levels, links, 0));
+        }};
+    }
+    macro_rules! reset_chain {
+        () => {{
+            if let Some(l) = levels.last_mut() {
+                links -= l.chain;
+                l.chain = 0;
+            }
+        }};
+    }
+    macro_rules! open {
+        ($template:expr) => {{
+            levels.push(Level { chain: 0, control: 0, template: $template });
+            max_brackets = max_brackets.max(levels.len() - 1);
+            max_cost = max_cost.max(cost(&levels, links, 0));
+        }};
+    }
+    // Template text from `i` (after a backtick or an expression's `}`) to its end (false) or
+    // the next `${` (true).
     let template_text = |mut i: usize| -> (usize, bool) {
         while i < b.len() {
             match b[i] {
@@ -322,44 +408,86 @@ pub fn bracket_depth(src: &str) -> usize {
         }
         (i, false)
     };
-    // `${` counts as one level of nesting, like `{`.
-    let open_expr =
-        |opened: bool, depth: &mut usize, max: &mut usize, templates: &mut Vec<usize>| {
-            if opened {
-                *depth += 1;
-                *max = (*max).max(*depth);
-                templates.push(*depth);
-            }
-        };
+    let is_word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
     while i < b.len() {
-        match b[i] {
+        let c = b[i];
+        match c {
+            b' ' | b'\t' | b'\r' => i += 1,
+            b'\n' => {
+                i += 1;
+                // Automatic semicolon insertion: an operand at the end of a line followed by
+                // something that cannot continue the expression starts a new statement.
+                if prev == Prev::Operand {
+                    let mut j = i;
+                    while j < b.len() && matches!(b[j], b' ' | b'\t' | b'\r' | b'\n') {
+                        j += 1;
+                    }
+                    let continues = b.get(j).is_none_or(|&n| {
+                        matches!(n, b'.' | b'?' | b'(' | b'[' | b'`' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'='
+                            | b'<' | b'>' | b',' | b':' | b')' | b']' | b'}')
+                            || b[j..].starts_with(b"in") && !b.get(j + 2).copied().is_some_and(is_word)
+                            || b[j..].starts_with(b"instanceof")
+                    });
+                    if !continues {
+                        reset_chain!();
+                    }
+                }
+            }
             b'(' | b'[' | b'{' => {
-                depth += 1;
-                max = max.max(depth);
+                // `f()()…`, `a[0][0]…`: a call or index on an operand is one more link.
+                if c != b'{' && prev == Prev::Operand {
+                    link!();
+                }
+                open!(false);
+                prev = Prev::Operator;
                 i += 1;
             }
-            b'}' if templates.last() == Some(&depth) => {
-                templates.pop();
-                depth -= 1;
+            b'}' if levels.len() > 1 && levels.last().is_some_and(|l| l.template) => {
+                let l = levels.pop().unwrap();
+                links -= l.chain + l.control;
                 let (next, opened) = template_text(i + 1);
                 i = next;
-                open_expr(opened, &mut depth, &mut max, &mut templates);
+                if opened {
+                    open!(true);
+                    prev = Prev::Operator;
+                } else {
+                    prev = Prev::Operand;
+                }
             }
             b')' | b']' | b'}' => {
-                depth = depth.saturating_sub(1);
+                if levels.len() > 1 {
+                    let l = levels.pop().unwrap();
+                    links -= l.chain + l.control;
+                }
+                prev = Prev::Operand;
                 i += 1;
             }
             b'`' => {
+                if prev == Prev::Operand {
+                    link!(); // tagged template: tag`a``b`…
+                }
                 let (next, opened) = template_text(i + 1);
                 i = next;
-                open_expr(opened, &mut depth, &mut max, &mut templates);
-            }
-            q @ (b'"' | b'\'') => {
-                i += 1;
-                while i < b.len() && b[i] != q && b[i] != b'\n' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
+                if opened {
+                    open!(true);
+                    prev = Prev::Operator;
+                } else {
+                    prev = Prev::Operand;
                 }
-                i += 1;
+            }
+            b'"' | b'\'' => {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != c && b[j] != b'\n' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                if b.get(j) == Some(&c) {
+                    i = j + 1;
+                    prev = Prev::Operand;
+                } else {
+                    // Unterminated on its line: not a string (a quote in JSX text, `don't`),
+                    // so the rest of the line is scanned as code.
+                    i += 1;
+                }
             }
             b'/' if b.get(i + 1) == Some(&b'/') => {
                 while i < b.len() && b[i] != b'\n' {
@@ -373,10 +501,116 @@ pub fn bracket_depth(src: &str) -> usize {
                 }
                 i += 2;
             }
-            _ => i += 1,
+            b'/' if prev != Prev::Operand => {
+                // A regular-expression literal ends on its line; otherwise this was not one
+                // and the `/` is scanned as an operator.
+                let (mut j, mut class, mut groups, mut max_groups) = (i + 1, false, 0usize, 0usize);
+                let mut closed = false;
+                while j < b.len() && b[j] != b'\n' {
+                    match b[j] {
+                        b'\\' => j += 1,
+                        b'[' => class = true,
+                        b']' => class = false,
+                        b'(' if !class => {
+                            groups += 1;
+                            max_groups = max_groups.max(groups);
+                        }
+                        b')' if !class => groups = groups.saturating_sub(1),
+                        b'/' if !class => {
+                            closed = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                if closed {
+                    max_cost = max_cost.max(cost(&levels, links, max_groups));
+                    max_brackets = max_brackets.max(levels.len() - 1 + max_groups);
+                    i = j + 1;
+                    while i < b.len() && is_word(b[i]) {
+                        i += 1; // flags
+                    }
+                    prev = Prev::Operand;
+                } else {
+                    link!();
+                    i += 1;
+                    prev = Prev::Operator;
+                }
+            }
+            b';' => {
+                if let Some(l) = levels.last_mut() {
+                    links -= l.chain + l.control;
+                    l.chain = 0;
+                    l.control = 0;
+                }
+                prev = Prev::Operator;
+                i += 1;
+            }
+            b',' => {
+                reset_chain!();
+                prev = Prev::Operator;
+                i += 1;
+            }
+            b'.' if b.get(i + 1).is_some_and(u8::is_ascii_digit) && prev != Prev::Operand => {
+                // `.5`: a number
+                i += 1;
+                while i < b.len() && is_word(b[i]) {
+                    i += 1;
+                }
+                prev = Prev::Operand;
+            }
+            b'.' if b[i..].starts_with(b"...") => {
+                i += 3;
+                prev = Prev::Operator;
+            }
+            b'.' => {
+                link!();
+                i += 1;
+                prev = Prev::Dot;
+            }
+            _ if is_word(c) => {
+                let start = i;
+                while i < b.len() && is_word(b[i]) {
+                    i += 1;
+                }
+                // `1.5`, `1.5e3`: the decimal point of a number is not a member access.
+                if c.is_ascii_digit() && b.get(i) == Some(&b'.') && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                    i += 1;
+                    while i < b.len() && is_word(b[i]) {
+                        i += 1;
+                    }
+                }
+                let w = &b[start..i];
+                if prev == Prev::Dot || c.is_ascii_digit() {
+                    prev = Prev::Operand;
+                } else if CONTROL_WORDS.contains(&w) {
+                    control_link!();
+                    prev = Prev::Operator;
+                } else {
+                    if NESTING_WORDS.contains(&w) {
+                        link!();
+                    }
+                    prev = if OPERATOR_WORDS.contains(&w) { Prev::Operator } else { Prev::Operand };
+                }
+            }
+            _ => {
+                // Operators, one link per character (`-+-+x`, `a?b:c`, `=>`, `?.`, `??`).
+                if !c.is_ascii_whitespace() && c.is_ascii() {
+                    link!();
+                    // `x++ / 2`, `a?.b`: still after an operand for `/`, `(` and `.` purposes.
+                    let postfix = (c == b'+' || c == b'-') && b.get(i + 1) == Some(&c) && prev == Prev::Operand;
+                    prev = if postfix { Prev::Operand } else { Prev::Operator };
+                    if postfix {
+                        link!();
+                        i += 1;
+                    }
+                }
+                i += 1;
+            }
         }
     }
-    max
+    Nesting { brackets: max_brackets, cost: max_cost }
 }
 
 #[cfg(test)]
@@ -501,6 +735,29 @@ mod tests {
         ] {
             assert!(parse_size(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn nesting_ignores_regular_expressions_and_counts_chains() {
+        // brackets in a character class are text; groups nest
+        assert_eq!(bracket_depth(&format!("x = /[{}]/.test(s);", "[".repeat(40))), 1); // `(s)`
+        assert_eq!(bracket_depth("x = /((a)(b))/g; y = a / (b / c);"), 2);
+        // after `)` a slash divides: brackets that follow on the line are code
+        assert_eq!(bracket_depth("if (a) x = b / (c[0]);"), 2);
+        // `return /re/`, `typeof /re/`: regular expressions
+        assert_eq!(bracket_depth("function f() { return /[(((]/ }"), 1);
+        // a quote in JSX text does not hide the code after it
+        assert_eq!(bracket_depth("const p = <p>don't {f(g(h()))}</p>;"), 4);
+        // chains: a + chain costs a third of a level per link; separators reset it
+        assert_eq!(nesting(&format!("x = a{};", " + a".repeat(300))).cost, 101);
+        assert_eq!(nesting(&format!("x = [{}];", "a + b, ".repeat(300))).cost, 2);
+        assert_eq!(nesting("x = 1.5 * 2.25;").cost, 1);
+        // statements on their own lines are separate (automatic semicolons) …
+        let asi = "a = b.c\n".repeat(1000);
+        assert!(nesting(&asi).cost < 5, "{:?}", nesting(&asi));
+        // … but an operator chain or nested `if`s across lines are not
+        assert!(nesting(&format!("x = a{}", "\n  + a".repeat(900))).cost >= 300);
+        assert!(nesting(&"if (a)\n".repeat(900)).cost >= 300);
     }
 
     #[test]
