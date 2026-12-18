@@ -1,6 +1,6 @@
 # Security policy
 
-JSIntel 0.1.0 is maintained on a best-effort basis; fixes go to the latest version only.
+JSIntel 0.2.0 is maintained on a best-effort basis; fixes go to the latest version only.
 
 **Reporting a vulnerability in JSIntel itself** (for example a crash or hang on crafted
 JavaScript, a crawler scope bypass, or secret values appearing in output despite redaction):

@@ -21,6 +21,7 @@ mod libs;
 mod modules;
 mod secret_values;
 mod secrets;
+pub use secrets::rule_table as secret_rule_table;
 mod structure;
 mod tpl;
 
@@ -397,8 +398,9 @@ fn run_text(
                 info.language = kind.language().to_string();
                 if full {
                     let lines = LineIndex::new(src);
-                    report.secrets = secrets::find_all(src, &lines, opts.show_secrets, &candidates, &[]);
+                    report.secrets = secrets::find_all(src, &lines, true, &candidates, &[]);
                     test_file_confidence(file, &mut report.secrets);
+                    redact_report(&mut report, opts.show_secrets);
                 }
                 report.input = Some(info);
                 return Analysis { report, exports: ModuleTable::default(), needs: vec![], prior: Prior::default() };
@@ -411,6 +413,11 @@ fn run_text(
     // components (script blocks only), TypeScript by name, or a caller's `--language`.
     let plan = input_plan(file, src, opts.language);
     let masked;
+    // The whole document, for the stages that read raw text (secrets): an HTML page's attributes,
+    // data blocks and comments are seen there, while the syntax tree comes from its inline scripts.
+    let raw_document = src;
+    let mut inline_skipped = Vec::new();
+    let mut inline_blocks = 0;
     let text: &str = match plan.mask {
         Mask::None => src,
         Mask::Sfc => {
@@ -418,7 +425,10 @@ fn run_text(
             masked.as_str()
         }
         Mask::Html => {
-            masked = html_inline_scripts(src);
+            let is = html_inline_scripts(src);
+            inline_skipped = is.skipped;
+            inline_blocks = is.blocks;
+            masked = is.text;
             masked.as_str()
         }
     };
@@ -429,10 +439,16 @@ fn run_text(
             "html-content",
             format!(
                 "HTML document: {} inline script block(s) analysed in place; {} external script reference(s) listed, not fetched",
-                hs.inline.len(),
+                inline_blocks.saturating_sub(inline_skipped.len()),
                 hs.external.len()
             ),
         ));
+        for why in &inline_skipped {
+            info.diagnostics.push(input::diag("inline-block-skipped", why.clone()));
+        }
+        if !inline_skipped.is_empty() {
+            info.status = AnalysisStatus::Partial;
+        }
         html_refs.extend(hs.external.into_iter().map(|url| ScriptRef { url, source: ScriptSource::HtmlTag }));
     }
     let measured = input::nesting(text);
@@ -488,8 +504,26 @@ fn run_text(
             language = alt_name;
         }
     }
-    let nul_fixed;
+    // HTML-like comments (`<!--` / `-->` at a line start) are legal in classic scripts but not
+    // accepted by the parser: parse again with them blanked (same length) when that helps.
+    let annex_b;
     let mut text = text;
+    let alloc_e = Allocator::default();
+    if !parsed.errors.is_empty() && plan.mask == Mask::None {
+        if let Some(blanked) = input::blank_html_like_comments(text) {
+            annex_b = blanked;
+            let retry = Parser::new(&alloc_e, &annex_b, source_type).parse();
+            if retry.errors.len() < parsed.errors.len() {
+                info.diagnostics.push(input::diag(
+                    "html-like-comments",
+                    "HTML-like comments (`<!--`, `-->`) at line starts read as comments, as browsers do".to_string(),
+                ));
+                parsed = retry;
+                text = annex_b.as_str();
+            }
+        }
+    }
+    let nul_fixed;
     if !parsed.errors.is_empty() && text.contains('\0') {
         let n = text.matches('\0').count();
         let first = text.find('\0').unwrap_or(0);
@@ -644,6 +678,7 @@ fn run_text(
         report.dom_flows = dom::find_flows(program, &bindings, src, &lines);
         prof.mark("dom");
         report.libraries = libs::find(program, src, &bindings, opts.lib_db.as_deref(), opts.version_db.as_deref(), &opts.lib_policy);
+        write_evidence_dump(&report.file, &report.sha256);
     }
 
     prof.mark("libraries");
@@ -674,7 +709,13 @@ fn run_text(
             .map(|c| (c.span.start, c.span.end))
             .collect();
         prof.mark("doc-comments");
-        report.secrets = secrets::find_all(src, &lines, opts.show_secrets, &candidates, &doc_comments);
+        // Masked inputs (HTML, components) keep every offset, so the AST candidates line up with
+        // the raw document: the raw layer also sees attributes, data blocks and markup comments.
+        let secret_text = if plan.mask == Mask::None { src } else { raw_document };
+        report.secrets = secrets::find_all(secret_text, &lines, true, &candidates, &doc_comments);
+        if plan.mask == Mask::Html {
+            demote_markup_name_matches(&mut report.secrets, src, &lines);
+        }
         test_file_confidence(file, &mut report.secrets);
     }
     // Only real comments: library code often contains the text
@@ -701,6 +742,7 @@ fn run_text(
         .collect();
     prof.mark("tail");
     report.input = Some(info);
+    redact_report(&mut report, opts.show_secrets);
     Analysis { report, exports, needs: module_map.needs(), prior: Prior(visitor.summaries) }
 }
 
@@ -747,6 +789,7 @@ fn exports_of(
 }
 
 /// Which part of the input is parsed.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Mask {
     None,
     /// Vue/Svelte: `<script>` blocks only.
@@ -770,6 +813,9 @@ fn input_plan(file: &str, src: &str, choice: LanguageChoice) -> Plan {
         LanguageChoice::Jsx => plan(SourceType::unambiguous().with_jsx(true), "jsx", Mask::None, false),
         LanguageChoice::Typescript => plan(SourceType::ts(), "typescript", Mask::None, false),
         LanguageChoice::Tsx => plan(SourceType::tsx(), "tsx", Mask::None, false),
+        // One inline block cut out of a page by a caller (`<page>#inline-N`): JavaScript, whatever
+        // the page's own extension says.
+        LanguageChoice::Auto if is_inline_block_name(file) => plan(SourceType::unambiguous().with_jsx(true), "javascript", Mask::None, true),
         LanguageChoice::Auto => {
             let (st, sfc) = source_kind(file);
             let ext = extension(file);
@@ -789,6 +835,79 @@ fn input_plan(file: &str, src: &str, choice: LanguageChoice) -> Plan {
     }
 }
 
+/// Redaction for every output surface, in one place: unless the caller asked to see secrets, each
+/// detected secret value is masked in `secrets[]` and wherever else it appears in the report
+/// (script URLs with keys in their query, endpoints, routes, diagnostics, …). `file` and `sha256`
+/// are left as given so results can be joined to inputs. Values under 8 characters are only masked
+/// in `secrets[]` (shorter strings would mask unrelated text).
+pub fn redact_report(report: &mut Report, show: bool) {
+    if show || report.secrets.is_empty() {
+        return;
+    }
+    let mut values: Vec<String> = report.secrets.iter().map(|s| s.value.clone()).filter(|v| v.chars().count() >= 8).collect();
+    values.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+    values.dedup();
+    for s in &mut report.secrets {
+        s.value = secrets::redact(&s.value);
+    }
+    if values.is_empty() {
+        return;
+    }
+    let Ok(mut v) = serde_json::to_value(&*report) else { return };
+    fn walk(v: &mut serde_json::Value, values: &[String], key: Option<&str>) -> bool {
+        match v {
+            serde_json::Value::String(s) if !matches!(key, Some("file" | "sha256" | "secrets")) => {
+                let mut changed = false;
+                for x in values {
+                    if s.contains(x.as_str()) {
+                        *s = s.replace(x.as_str(), &secrets::redact(x));
+                        changed = true;
+                    }
+                }
+                changed
+            }
+            serde_json::Value::Array(a) => a.iter_mut().fold(false, |c, e| walk(e, values, key) | c),
+            serde_json::Value::Object(o) => o.iter_mut().fold(false, |c, (k, e)| {
+                let inherited = if key == Some("secrets") { Some("secrets") } else { Some(k.as_str()) };
+                walk(e, values, inherited) | c
+            }),
+            _ => false,
+        }
+    }
+    if walk(&mut v, &values, None) {
+        if let Ok(r) = serde_json::from_value::<Report>(v) {
+            *report = r;
+        }
+    }
+}
+
+/// In HTML markup (outside executable scripts) a value matched only by its name — an attribute
+/// or field called `…token`, `…secret`, `…password` — is almost always a server-rendered per-page
+/// value (CSRF and link HMACs such as Drupal's `data-contextual-token`, verification meta tags):
+/// 0 of 37 such matches were credentials in the v0.2 real-world sample. They stay reported, as
+/// `unknown` / low with a note, instead of `sensitive`. Provider-format rules are not affected.
+fn demote_markup_name_matches(found: &mut [jsintel_core::Secret], masked: &str, lines: &LineIndex) {
+    use jsintel_core::{Confidence, SecretClass};
+    const NAME_RULES: &[&str] = &["generic_secret", "password_literal", "credential_url"];
+    for s in found.iter_mut().filter(|s| NAME_RULES.contains(&s.kind.as_str())) {
+        let at = lines.offset(s.location) as usize;
+        let in_markup = masked.as_bytes().get(at).is_none_or(|b| b.is_ascii_whitespace());
+        if in_markup && s.class != SecretClass::Public {
+            s.class = SecretClass::Unknown;
+            s.confidence = Confidence::Low;
+            let why = "in page markup, not script: usually a server-rendered per-page token";
+            s.note = Some(match s.note.take() {
+                Some(n) => format!("{n}; {why}"),
+                None => why.to_string(),
+            });
+        }
+    }
+}
+
+fn is_inline_block_name(file: &str) -> bool {
+    file.rsplit_once("#inline-").is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn extension(file: &str) -> String {
     let name = file.rsplit(['!', '/']).next().unwrap_or(file);
     let name = name.split(['?', '#']).next().unwrap_or(name);
@@ -799,13 +918,25 @@ fn extension(file: &str) -> String {
 /// type empty, JavaScript or `module`; JSON and other data blocks are left out); everything
 /// else becomes spaces (newlines kept), so offsets and lines point into the original file.
 /// A `;` after each block keeps separate scripts from running into each other.
-fn html_inline_scripts(src: &str) -> String {
+fn html_inline_scripts(src: &str) -> InlineScripts {
     static SCRIPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<script\b([^>]*)>(.*?)</script\s*>").unwrap());
     static SRC_ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:^|\s)src\s*="#).unwrap());
     static TYPE_ATTR: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?i)(?:^|\s)type\s*=\s*["']?([^"'\s>]*)"#).unwrap());
     let mut out: Vec<u8> = src.bytes().map(|b| if b == b'\n' { b'\n' } else { b' ' }).collect();
-    for c in SCRIPT.captures_iter(src) {
+    let mut res = InlineScripts::default();
+    let lines = LineIndex::new(src);
+    let mut at = 0;
+    while at < src.len() {
+        // Markup comments outside scripts hide whatever they contain, `<script>` tags included.
+        let next_comment = src[at..].find("<!--").map(|i| at + i);
+        let Some(c) = SCRIPT.captures_at(src, at) else { break };
+        let whole = c.get(0).unwrap();
+        if let Some(cs) = next_comment.filter(|&cs| cs < whole.start()) {
+            at = src[cs + 4..].find("-->").map(|i| cs + 4 + i + 3).unwrap_or(src.len());
+            continue;
+        }
+        at = whole.end();
         let attrs = &c[1];
         let ty = TYPE_ATTR.captures(attrs).map(|t| t[1].to_ascii_lowercase()).unwrap_or_default();
         let code = ty.is_empty() || ty.contains("javascript") || ty.contains("ecmascript") || ty == "module";
@@ -813,13 +944,37 @@ fn html_inline_scripts(src: &str) -> String {
             continue;
         }
         let m = c.get(2).unwrap();
-        out[m.start()..m.end()].copy_from_slice(&src.as_bytes()[m.start()..m.end()]);
-        // `</script>` follows the body: its first byte is free for the separator.
-        if m.end() < out.len() {
-            out[m.end()] = b';';
+        res.blocks += 1;
+        // Each block is checked on its own, as a browser runs it: a block the parser gives up on
+        // is left out (and reported) instead of cutting off every later block of the page.
+        let body = input::blank_html_like_comments(m.as_str()).unwrap_or_else(|| m.as_str().to_string());
+        let fatal = {
+            let alloc = Allocator::default();
+            Parser::new(&alloc, &body, SourceType::unambiguous().with_jsx(true)).parse().panicked
+        };
+        if fatal {
+            let l = lines.locate(m.start() as u32).line;
+            res.skipped.push(format!("inline script block {} (line {l}) does not parse; it was not analysed", res.blocks));
+            continue;
+        }
+        out[m.start()..m.end()].copy_from_slice(body.as_bytes());
+        // `</script>` follows the body (9+ bytes free): U+2028 ends a trailing `//` comment for
+        // the parser without adding a `\n` (line numbers stay), then `;` ends the statement.
+        if m.end() + 4 <= out.len() {
+            out[m.end()..m.end() + 4].copy_from_slice("\u{2028};".as_bytes());
         }
     }
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    res.text = String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    res
+}
+
+/// Inline script bodies of an HTML document laid out at their original offsets.
+#[derive(Default)]
+struct InlineScripts {
+    text: String,
+    blocks: usize,
+    /// One message per executable block left out because it does not parse.
+    skipped: Vec<String>,
 }
 
 /// Parser settings for a file name. Bundles are scripts or modules (JSX on, so React
@@ -869,7 +1024,26 @@ fn libraries_in(file: &str, src: &str, opts: &Options) -> Vec<jsintel_core::Libr
     let cx = tpl::Cx { scoping: &scoping, modules: &module_map };
     let table = ModuleTable::default();
     let bindings = bindings::Bindings::collect(program, cx, &table);
-    libs::find(program, src, &bindings, opts.lib_db.as_deref(), opts.version_db.as_deref(), &opts.lib_policy)
+    let found = libs::find(program, src, &bindings, opts.lib_db.as_deref(), opts.version_db.as_deref(), &opts.lib_policy);
+    write_evidence_dump(file, "");
+    found
+}
+
+/// Appends this thread's library evidence records for `file` to the development dump file
+/// (`JSINTEL_LIB_EVIDENCE_DUMP`, see [`libs::evidence_dump_path`]); a no-op without it.
+fn write_evidence_dump(file: &str, sha256: &str) {
+    let Some(path) = libs::evidence_dump_path() else { return };
+    let records = libs::take_evidence_dump();
+    if records.is_empty() {
+        return;
+    }
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let line = serde_json::json!({ "schema": "jsintel-lib-evidence/1", "file": file, "sha256": sha256, "libraries": records });
+    let _guard = LOCK.lock();
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
 }
 
 /// Most bytes of one package's sources read for its version.
@@ -959,6 +1133,7 @@ pub fn sourcemap_libraries(json: &str, opts: &Options) -> Vec<jsintel_core::Libr
                 identity_basis: vec!["sourcemap-path".into()],
                 // not measured on the development benchmark: no level
                 identity_confidence: None,
+                extent: Default::default(),
                 name_source: Some("sourcemap-path".into()),
                 name,
                 version,

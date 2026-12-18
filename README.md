@@ -18,6 +18,16 @@ cargo build --release --locked        # binary: ./target/release/jsintel
 cargo install --path crates/jsintel-cli --locked
 ```
 
+**Optional version database.** Each release from v0.2.0 also ships `jsintel-versions-v2.vdb.xz` (19 MB, 30 MB
+unpacked). It holds features of the releases of several thousand npm packages, and with it JSIntel identifies library
+versions more often. JSIntel works without it.
+
+```bash
+sha256sum -c jsintel-versions-v2.vdb.xz.sha256   # from the release page
+xz -d jsintel-versions-v2.vdb.xz
+export JSINTEL_LIB_DB=$PWD/jsintel-versions-v2.vdb   # or pass --lib-db PATH
+```
+
 ## Sample output
 
 `jsintel samples/` in a terminal (colours not shown here):
@@ -28,7 +38,7 @@ cargo install --path crates/jsintel-cli --locked
   | | / __| | | | '_ \  | __|  / _ \ | |
   | | \__ \ | | | | | | | |_  |  __/ | |
  _/ | |___/ |_| |_| |_|  \__|  \___| |_|
-|__/   static JavaScript attack-surface analysis v0.1.0
+|__/   static JavaScript attack-surface analysis v0.2.0
        use only on targets you are authorised to test
 
 == samples/app.js  (1722 bytes, 0 parse errors)
@@ -56,14 +66,14 @@ cargo install --path crates/jsintel-cli --locked
   [high] POST    /api/v3/profile/email   (fetch+wrapper @5:0) body=email,otp
   [graphql] mutation UpdateEmail vars=email
   [dom-xss?] postMessage data -> innerHTML @6:89 (no origin check in handler)
-  [library] jquery 3.4.1 (banner comment) — 1 advisory (built-in):
-      CVE-2020-11022 / CVE-2020-11023 (XSS in htmlPrefilter)
+  [library] jquery 3.4.1 (banner comment) — low identity, possible advisories:
+      possible: if this is jquery 3.4.1 (weak identity): CVE-2020-11022 / CVE-2020-11023 (XSS in htmlPrefilter)
 
 == 11 files: 36 endpoints, 3 secrets, 7 routes, 1 GraphQL operation, 2 DOM XSS hints, 1 library
 ```
 
 The logo banner goes to stderr and only when it is a terminal; colours are used only when
-writing to a terminal. Piped or saved output is plain text, and `-f jsonl` is unchanged.
+writing to a terminal. Piped or saved output is plain text.
 `--no-banner`, `--color never` (or the `NO_COLOR` environment variable) turn them off.
 The v0.1.0-alpha binaries print the same findings without the banner, colours and the final
 totals line.
@@ -72,8 +82,21 @@ totals line.
 
 ```bash
 ./target/release/jsintel samples/                      # human-readable summary
-./target/release/jsintel -f jsonl -c medium dist/      # JSONL, medium+ confidence only
+./target/release/jsintel -f jsonl -c medium dist/      # JSONL, medium+ confidence only (endpoints and secrets)
+./target/release/jsintel -f sarif dist/ > jsintel.sarif # SARIF 2.1.0 for code-scanning tools
 ```
+
+**Output formats.** `text` for people; the machine formats follow the schema `jsintel-report/1`
+([`docs/schema/jsintel-report-1.schema.json`](docs/schema/jsintel-report-1.schema.json)):
+
+| `-f` | Content |
+|---|---|
+| `jsonl` | One `"type": "report"` record per input (the 0.1 report fields, plus `schema` and `type`), then one `"type": "summary"` record (inputs by status, files skipped by extension, partly analysed map sources, finding counts, run-level notes such as a failed OSV lookup) |
+| `json` | One document: `tool`, `inputs` (status, diagnostics), `findings` (endpoints, routes, secrets, libraries, scripts, GraphQL, DOM flows, hosts, source maps; each item names its `file`), `summary` |
+| `sarif` | SARIF 2.1.0 results for problems only: sensitive secrets, confirmed advisories, DOM XSS hints (as notes). Endpoints, routes and libraries are inventory and stay in JSON. Columns are byte offsets within the line (equal to characters for ASCII code) |
+
+Adding fields keeps `jsintel-report/1`; removing or changing one moves to `jsintel-report/2`.
+Earlier `jsonl` runs (with or without the summary record) can be read back as inputs and for `--diff`.
 
 Source maps next to local files are read: the `.map` a file references (a relative path or
 `file:`; nothing is fetched), an inline map, `<file>.map` when the file references none, or a
@@ -127,15 +150,17 @@ elsewhere are analysed again at the end with those exports, so those calls resol
 
 ## Inputs, limits and exit codes
 
-Files and stdin of any extension are analysed; directories are walked for `.js`, `.mjs`,
-`.cjs` and `.jsx` files.
+Files and stdin of any extension are analysed. Directories are walked for `.js`, `.mjs`, `.cjs`,
+`.jsx`, `.ts`, `.tsx`, `.mts`, `.cts`, `.vue`, `.svelte`, `.html` and `.htm` (`--ext` to change;
+`.d.ts` skipped). A directory written by `--save` is read completely (its `index.jsonl`, and
+older save names such as `a.js__v_1.2`); any other file left out is counted on stderr.
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--max-file-size SIZE` | `20MiB` (20 971 520 bytes) | Skip larger inputs (raw and decoded size). Units `B`, `KB`/`MB`/`GB` (10³, 10⁶, 10⁹), `KiB`/`MiB`/`GiB` (2¹⁰, 2²⁰, 2³⁰). At most `128MiB`. Also caps crawl responses after decompression. |
 | `--max-nesting-depth N` | 10 000 | Skip inputs nested deeper (brackets outside strings and comments, template expressions included). At most 100 000. |
-| `--encoding` | `auto` | `auto`, `utf-8`, `utf-16le`, `utf-16be`. Auto: UTF-8 (with or without BOM), UTF-16 with a BOM, BOM-less UTF-16 by its byte pattern. |
-| `--language` | `auto` | `auto`, `javascript`, `typescript`, `jsx`, `tsx`. Auto: by file name; HTML documents (by name or leading content) are analysed by their executable inline scripts; a JavaScript-named file with parse errors and TypeScript-only syntax is retried once as TypeScript. A chosen language is used as is. |
+| `--encoding` | `auto` | `auto`, `utf-8`, `utf-16le`, `utf-16be`. Auto: UTF-8 (with or without BOM), UTF-16 or UTF-32 with a BOM, BOM-less UTF-16 by its byte pattern. |
+| `--language` | `auto` | `auto`, `javascript`, `typescript`, `jsx`, `tsx`. Auto: by file name; HTML documents (by name or leading content) are analysed by their executable inline scripts, each checked on its own (a block that does not parse is left out and reported; scripts inside markup comments are ignored), while the secret rules read the whole markup (attributes, data blocks); crawled pages are analysed the same way; a JavaScript-named file with parse errors and TypeScript-only syntax is retried once as TypeScript. A chosen language is used as is. |
 
 **Limits.** Peak memory measured at about 50 bytes per input byte (1.1 GB for a 20 MB bundle,
 4.8 GB for 100 MB), which is why the size limit has a ceiling. The nesting ceiling is half
@@ -145,8 +170,8 @@ input could overflow the stack, which aborts the process instead of failing clea
 **Status.** Every JSON report has an `input` object: `status` (`complete`, `partial`,
 `skipped`, `failed`), `encoding`, `language`, the limits, the measured nesting and
 `diagnostics` (`size-limit`, `nesting-limit`, `lossy-decoding`, `encoding-guessed`,
-`html-content`, `language-fallback`, `nul-recovered`, `parse-errors`, `read-error`,
-`deobfuscated`). `partial`
+`html-content`, `inline-block-skipped`, `html-like-comments`, `language-fallback`, `nul-recovered`,
+`parse-salvage`, `parse-errors`, `read-error`, `deobfuscated`). `partial`
 means findings are usable but something may be missing (parse errors, undecodable bytes, a
 stray NUL replaced by a space to parse). Columns are UTF-8 byte offsets in the decoded text;
 for UTF-16 input line numbers match the file, columns do not.
@@ -154,7 +179,12 @@ for UTF-16 input line numbers match the file, columns do not.
 **Exit codes.** `0` every input complete (or no changes in diff mode), `1` failure (for
 example the only input could not be read), `2` invalid invocation, `3` changes in diff mode,
 `4` partial: some input was skipped, failed or only partially analysed. 1, 2 and 4 take
-precedence over 3.
+precedence over 3. Original sources rebuilt from source maps (`<map>!<path>`) report their own
+status but do not change the exit code.
+
+**Redaction.** Unless `--show-secrets` is given, every detected secret value is masked wherever it
+appears in a report (`secrets`, script URLs with keys in their query, endpoints, routes), in every
+output format.
 
 ## Library versions
 
@@ -182,12 +212,22 @@ what it sees; the same version literal seen by several detectors counts once. Th
 `--lib-version-policy conservative` takes library-specific explicit evidence first and never
 lets weaker evidence (or the release database) override it. Disagreement is reported as
 `version_status: conflict` and a release-database tie as `ambiguous`, both with
-`version: "unknown"` and `version_candidates`. Advisories are given only for exact versions;
-`possible_advisories` lists what would apply to each candidate. Every observation is kept
-in `version_evidence`.
+`version: "unknown"` and `version_candidates`. A finding with a weak identity
+(`identity_confidence: low`) keeps its name, but only evidence that names the library itself (a
+banner, its own code constant, a version set on an object named after it, the version
+database's fit) can give it a version; versions near its code or under a learned name are kept
+in `version_evidence` without voting. A version npm never published for the package is set
+aside whenever the release list is known (pre-releases are never set aside: the list holds
+stable releases). Confirmed `advisories` need an exact version **and** an identity of medium or
+high confidence; a weak identity's advisories and each candidate's are listed in
+`possible_advisories` instead (from OSV with `--osv` / `--osv-db`, else the built-in table).
+Every observation is kept in `version_evidence`.
 
-`majority` and `weighted` (with a versioned `--lib-weights` file) are experimental and not
-calibrated: their `support_permille` is normalized evidence support, not a probability.
+`majority` and `weighted` (with a versioned `--lib-weights` file) are experimental: their
+`support_permille` is normalized evidence support, not a probability. In a pre-registered
+comparison on the development benchmark (v0.2), neither beat `conservative` (majority decided
+the same; reliability weights fitted on development data lost precision without a recall gain),
+so `conservative` stays the default and no weights ship.
 
 ## Monitor for changes
 
@@ -206,7 +246,7 @@ calibrated: their `support_permille` is normalized evidence support, not a proba
 
 File names and line numbers are ignored, since bundle names change on every deploy.
 `.jsonl` inputs are read back as saved runs, so `jsintel --diff old.jsonl new.jsonl`
-works offline. `-f jsonl` prints one change per line. Exit code 3 means something
+works offline. `-f jsonl` prints one change per line, `-f json` one `"type": "diff"` document. Exit code 3 means something
 changed.
 
 Scope: by default only the seeds' sites are contacted (`app.example.com` allows
@@ -231,45 +271,88 @@ redirects can't leave the scope.
 | Libraries | ~3 300 packages by fingerprint, any by banner or source-map path; bundled dependencies reported under the package that includes them; versions from banners, header comments, constants (also through minified variables: `t.VERSION=e`); advisories from a small built-in table, or from OSV with `--osv` / `--osv-db` |
 | Obfuscated code | javascript-obfuscator string arrays and Dean Edwards' packer decoded before analysis |
 | String sweep | Other path-like strings (low confidence) |
-| Secrets | AWS, Google, GitHub, Slack, Stripe, SendGrid, JWT, private keys (with key material), credential-named variables/properties/headers (`apiKey`, `X-…-DeveloperKey`, `Ocp-Apim-Subscription-Key`), credentials in URLs (`?api_key=…`); one finding per value per file, notes for public-by-design keys, JWT claims decoded (Supabase `anon` vs `service_role`); confidence raised for a value sent in a credential header (`Authorization`, `X-Api-Key`, also `"Bearer " + token`), lowered for test/example names and files, with the reason in the note; redacted unless `--show-secrets` |
+| Secrets | AWS, Google, GitHub, Slack, Stripe, SendGrid, JWT, private keys (with key material), credential-named variables/properties/headers (`apiKey`, `X-…-DeveloperKey`, `Ocp-Apim-Subscription-Key`), credentials in URLs (`?api_key=…`); password literals in password-named slots (medium only beside a user/login key or sign-in call; 5–7 characters only then; never in translation tables, slugs or generated CSS class names), public-by-design IDs (reCAPTCHA and hCaptcha site keys, Azure Application Insights keys, MSAL client IDs); digests, IVs and salts under names that say so are not reported; one finding per value per file from its strongest occurrence (a live assignment over a documentation example; other places in `also_at`), notes for public-by-design keys, JWT claims decoded (Supabase `anon` vs `service_role`); confidence raised for a value sent in a credential header (`Authorization`, `X-Api-Key`, also `"Bearer " + token`), lowered for test/example names and files, with the reason in the note; redacted unless `--show-secrets`; every rule in [`docs/secret-rules.md`](docs/secret-rules.md) |
 
 URL building is resolved through constants, object paths, template literals, `+`,
 `.concat()` and `encodeURIComponent`, with scope-aware variable resolution. Anything
 unknown is kept as a named hole: `/api/users/{id}`.
 
+## AI-assisted review (experimental, opt-in)
+
+`--ai-scan PROVIDER:MODEL[:KEY]` sends redacted first-party code from **local** files to any OpenAI-compatible model
+and reports its observations separately from the findings. Supported providers: NVIDIA, OpenRouter, Groq, Gemini,
+Mistral, Cerebras, SambaNova, Hugging Face, DeepSeek, Together, Fireworks, OpenAI, a local Ollama or llama.cpp
+server, or any `custom` URL. It is off by default. Before anything is sent, JSIntel redacts secrets, shows what it
+will send and asks for consent (`--ai-yes` gives it in scripts). `--ai-dry-run` prints the exact requests and sends
+nothing. Only observations whose quoted code is found at the reported location are kept. Everything the model says
+beyond that is unverified inference, so this is not a vulnerability scanner. If the review fails, the findings are
+unchanged and the run exits 4. In the release evaluation (one free model, synthetic apps, AI raters), every quote was real and no planted secret was sent, but only about half of the observations were rated useful. Expect noise, especially at `info` relevance. Details: [`docs/ai-review.md`](docs/ai-review.md).
+
+```bash
+export OPENROUTER_API_KEY=…
+jsintel ./dist --ai-scan openrouter:meta-llama/llama-3.3-70b-instruct:free
+```
+
 ## Evaluation
 
-JSIntel was evaluated in a pre-registered benchmark against open-source tools on identical
-inputs (results and full method will be published with the accompanying paper):
+v0.2.0 was evaluated once on a sealed set of real-world sites, set aside before development started and never
+used for tuning. The set holds 297 hosts in 13 organisations, with code saved from public bug-bounty programmes.
 
-- **Routes and endpoints:** on six self-hosted applications not used during development, macro
-  F1 0.41 against 0.06–0.08 for jsluice, LinkFinder and xnLinkFinder (six apps only; one app
-  favoured jsluice, two defeated every tool).
-- **Secrets:** on two held-out synthetic corpora, the highest sensitive recall (0.994) of nine
-  tools with no false positive, against Gitleaks, Nosey Parker, Kingfisher, TruffleHog,
-  detect-secrets, Nuclei, SecretFinder and jsluice. The corpora were written by JSIntel's
-  author; no independent secrets corpus has been used yet. On real production bundles JSIntel
-  also reported no false positive.
-- **Libraries:** more library instances identified than Retire.js and Lighthouse's
-  library detector; Retire.js is more exact on the versions it does report.
+- **Labels:** from two blind passes of one AI model, **not verified by a person**. Treat the numbers as estimates.
+- **Sample:** a stratified sample of everything that JSIntel, its earlier release candidate and eight other
+  open-source tools reported on that code.
 
-No comparison with commercial tools was made.
+| What | v0.2.0 | rc1 | Other tools |
+|---|---|---|---|
+| Endpoint precision (sample n=45) | 0.82–0.85 | 0.82–0.85 | jsluice 0.41, xnLinkFinder 0.25, LinkFinder 0.16 |
+| Library name correct (n=85) | 0.81–0.83 | 0.81–0.83 | retire.js 1.0 (41 claims vs 1 580) |
+| Secret records that are any key, private or public (n=38) | 0.40 | 0.40 | gitleaks 0.50, detect-secrets 0.003 |
+
+- The sample held **no real credential**, so it cannot measure credential detection.
+- Two or more other tools found 36 208 strings in JavaScript that JSIntel did not report, with no known reason for
+  the difference. In a sample of 120 of them, none was an endpoint: they were translation keys, module IDs and code
+  fragments.
+- The real misses are:
+  - URLs in HTML attributes, which are out of scope;
+  - client routes, which are reported under `routes`;
+  - a few hundred templated paths and base prefixes.
+- The evaluation also found one regression: a library version read from a release identifier (see Known issues).
+
+Full results, intervals and limitations are published with the release.
+The v0.1 comparison against open-source tools (pre-registered; endpoints, secrets, libraries) will be published with
+the accompanying paper. No comparison with commercial tools was made.
 
 ## Known issues
 
+- A release identifier next to a library's code can be read as that library's version. The release evaluation
+  found this with maplibre-gl, reported as `5.2.23-uos51.26` instead of 4.7.1.
+- Some library release lists in the optional version database are out of date. The database was kept as
+  evaluated.
 - Library identity can be wrong in large bundles for a few libraries with generic markers
   (d3, tippy.js, zepto, jszip); treat those as hints. Version fusion cannot repair a wrong
   identity.
+- Some indexed libraries are missed in some builds: a chunk holding only part of a library (quill),
+  a build whose strings differ from the indexed ones (highlight.js), or fewer whole-literal
+  anchors than the threshold (dompurify). yui, ember-source and some Next.js builds are not
+  covered.
+- Learned version names are matched in their exact case; a library whose name changed case
+  between releases and whose fingerprint data learned only one form (axios `version` →
+  `VERSION`) gets that version from other evidence only.
 - A release-database fit that is unique but has foreign strings is still taken as the
   version when nothing in the file states one; versions written in template literals
-  (`` `19.2.7` ``) are not read. Thresholds await calibration.
-- No rule for hard-coded password literals (`password: "…"`); only credential formats and
-  credential-named keys are detected.
-- Very long member chains (`a.b.b.b…`, tens of thousands of links) make the DOM-flow
-  analysis slow (minutes for 20 000 links); they are not limited by the nesting guard.
+  (`` `19.2.7` ``) are not read. The database thresholds were not tuned on a calibration split.
+- Endpoint recall: some real API paths built in ways the analyser does not follow are missed;
+  low-confidence string endpoints include path fragments (`/posts` appended to a user path).
+- Password literals are found only in password-named slots with a password-shaped value (a digit
+  or symbol); passwords made of letters only, or held under other names, are missed.
+- A `{path: "/x"}` object counts as a client route only inside a router table (router keys such
+  as `component`, a `routes`-named variable or property, a router call, or a list of path
+  objects); elsewhere the path is a low-confidence endpoint.
+- URLs in HTML attributes (`href`, `src`, `action`) are not reported as endpoints (scripts
+  are; keys in attributes are reported as secrets).
 - Inputs above `--max-file-size` (at most 128 MiB) and nesting above 100 000 are skipped.
 
-In v0.1.0-alpha (fixed on `main`): `--lib-db` could replace a version stated in the file;
+In v0.1.0-alpha (fixed in v0.2.0): `--lib-db` could replace a version stated in the file;
 UTF-16, HTML-as-`.js`, TypeScript in `.js` and NUL characters were not handled; a missing
 input path exited with 0.
 
@@ -279,6 +362,7 @@ input path exited with 0.
 crates/jsintel-core      data model (serde)
 crates/jsintel-analyze   parsing + analysis passes (pure, no I/O)
 crates/jsintel-fetch     crawler (tokio + reqwest/rustls)
+crates/jsintel-review    opt-in AI review (--ai-scan): planner, redaction, client, quote validation
 crates/jsintel-cli       command-line tool
 samples/                 example inputs; samples/site is a fixture web app
 tools/libfp/             builders for the library fingerprints and the --lib-db database

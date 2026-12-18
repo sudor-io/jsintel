@@ -1,0 +1,1604 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/sudor-io/jsintel/docs/schema/jsintel-report-1.schema.json",
+ "title": "jsintel-report/1",
+ "description": "JSIntel machine-readable output: a JSONL line (report, ai_observation or summary record) or a --format json document (run or diff). Additive fields keep version 1; removed or changed fields move to jsintel-report/2. Reports saved by 0.1 carry no schema/type and are read as reports.",
+ "oneOf": [
+  {
+   "$ref": "#/$defs/report_record"
+  },
+  {
+   "$ref": "#/$defs/ai_observation_record"
+  },
+  {
+   "$ref": "#/$defs/summary_record"
+  },
+  {
+   "$ref": "#/$defs/run_document"
+  },
+  {
+   "$ref": "#/$defs/diff_document"
+  }
+ ],
+ "$defs": {
+  "location": {
+   "type": "object",
+   "required": [
+    "line",
+    "column"
+   ],
+   "properties": {
+    "line": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "column": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "additionalProperties": false
+  },
+  "endpoint": {
+   "type": "object",
+   "required": [
+    "method",
+    "url",
+    "kind",
+    "source",
+    "confidence",
+    "location"
+   ],
+   "properties": {
+    "method": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "url": {
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "http",
+      "websocket",
+      "eventsource",
+      "beacon"
+     ]
+    },
+    "source": {
+     "type": "string"
+    },
+    "confidence": {
+     "enum": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "query_params": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "body_params": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "headers": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "location": {
+     "$ref": "#/$defs/location"
+    }
+   },
+   "additionalProperties": false
+  },
+  "secret": {
+   "type": "object",
+   "required": [
+    "kind",
+    "value",
+    "location",
+    "class",
+    "confidence"
+   ],
+   "properties": {
+    "kind": {
+     "type": "string"
+    },
+    "value": {
+     "type": "string"
+    },
+    "location": {
+     "$ref": "#/$defs/location"
+    },
+    "also_at": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/location"
+     },
+     "maxItems": 20
+    },
+    "note": {
+     "type": "string"
+    },
+    "class": {
+     "enum": [
+      "sensitive",
+      "public",
+      "unknown",
+      "example"
+     ]
+    },
+    "confidence": {
+     "enum": [
+      "low",
+      "medium",
+      "high"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "script": {
+   "type": "object",
+   "required": [
+    "url",
+    "source"
+   ],
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "source": {
+     "enum": [
+      "webpack_chunk",
+      "dynamic_import",
+      "next_manifest",
+      "string_ref",
+      "html_tag"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "graphql": {
+   "type": "object",
+   "required": [
+    "operation",
+    "name",
+    "location"
+   ],
+   "properties": {
+    "operation": {
+     "type": "string"
+    },
+    "name": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "variables": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "hash": {
+     "type": "string"
+    },
+    "document": {
+     "type": "string"
+    },
+    "location": {
+     "$ref": "#/$defs/location"
+    }
+   },
+   "additionalProperties": false
+  },
+  "dom_flow": {
+   "type": "object",
+   "required": [
+    "sink",
+    "source",
+    "location"
+   ],
+   "properties": {
+    "sink": {
+     "type": "string"
+    },
+    "source": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    },
+    "location": {
+     "$ref": "#/$defs/location"
+    }
+   },
+   "additionalProperties": false
+  },
+  "version_candidate": {
+   "type": "object",
+   "required": [
+    "version",
+    "groups"
+   ],
+   "properties": {
+    "version": {
+     "type": "string"
+    },
+    "groups": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "support_permille": {
+     "type": "integer",
+     "minimum": 0
+    }
+   },
+   "additionalProperties": false
+  },
+  "version_evidence": {
+   "type": "object",
+   "required": [
+    "detector",
+    "family",
+    "status",
+    "candidates",
+    "provenance",
+    "attribution",
+    "details"
+   ],
+   "properties": {
+    "detector": {
+     "type": "string"
+    },
+    "family": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    },
+    "candidates": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "provenance": {
+     "type": "string"
+    },
+    "attribution": {
+     "type": "string"
+    },
+    "span": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "minItems": 2,
+     "maxItems": 2
+    },
+    "details": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  },
+  "library": {
+   "type": "object",
+   "required": [
+    "name",
+    "version",
+    "evidence",
+    "advisories_from"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    },
+    "name_source": {
+     "type": "string"
+    },
+    "evidence": {
+     "type": "string"
+    },
+    "advisories": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "advisories_from": {
+     "type": "string"
+    },
+    "version_status": {
+     "enum": [
+      "exact",
+      "conflict",
+      "ambiguous",
+      "unknown"
+     ]
+    },
+    "version_policy": {
+     "type": "string"
+    },
+    "version_candidates": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/version_candidate"
+     }
+    },
+    "version_evidence": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/version_evidence"
+     }
+    },
+    "version_abstained": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "possible_advisories": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "includes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/library"
+     }
+    },
+    "identity_basis": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "identity_confidence": {
+     "enum": [
+      "high",
+      "medium",
+      "low"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "diagnostic": {
+   "type": "object",
+   "required": [
+    "code",
+    "message"
+   ],
+   "properties": {
+    "code": {
+     "type": "string"
+    },
+    "message": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": false
+  },
+  "status": {
+   "enum": [
+    "complete",
+    "partial",
+    "skipped",
+    "failed"
+   ]
+  },
+  "input_info": {
+   "type": "object",
+   "required": [
+    "status",
+    "encoding",
+    "language",
+    "max_bytes",
+    "max_nesting"
+   ],
+   "properties": {
+    "status": {
+     "$ref": "#/$defs/status"
+    },
+    "encoding": {
+     "type": "string"
+    },
+    "language": {
+     "type": "string"
+    },
+    "max_bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "max_nesting": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "nesting": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "expression_depth": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "diagnostics": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/diagnostic"
+     }
+    }
+   },
+   "additionalProperties": false
+  },
+  "report_fields": {
+   "type": "object",
+   "required": [
+    "file",
+    "sha256",
+    "bytes",
+    "endpoints",
+    "secrets",
+    "sourcemaps",
+    "hosts",
+    "parse_errors"
+   ],
+   "properties": {
+    "file": {
+     "type": "string"
+    },
+    "discovered_from": {
+     "type": "string"
+    },
+    "sha256": {
+     "type": "string"
+    },
+    "bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "endpoints": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/endpoint"
+     }
+    },
+    "secrets": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/secret"
+     }
+    },
+    "sourcemaps": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "hosts": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "scripts": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/script"
+     }
+    },
+    "routes": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "graphql": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/graphql"
+     }
+    },
+    "dom_flows": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/dom_flow"
+     }
+    },
+    "libraries": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/library"
+     }
+    },
+    "public_path": {
+     "type": "string"
+    },
+    "parse_errors": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "skipped": {
+     "type": "string"
+    },
+    "input": {
+     "$ref": "#/$defs/input_info"
+    }
+   }
+  },
+  "summary_fields": {
+   "type": "object",
+   "required": [
+    "inputs",
+    "complete",
+    "partial",
+    "skipped",
+    "failed",
+    "skipped_by_extension",
+    "map_sources_partial",
+    "findings",
+    "notes"
+   ],
+   "properties": {
+    "inputs": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "complete": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "partial": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "skipped": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "failed": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "skipped_by_extension": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "map_sources_partial": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "findings": {
+     "type": "object",
+     "required": [
+      "endpoints",
+      "secrets",
+      "routes",
+      "libraries",
+      "dom_flows"
+     ],
+     "additionalProperties": {
+      "type": "integer",
+      "minimum": 0
+     }
+    },
+    "notes": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "ai_review": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/ai_review"
+      }
+     ],
+     "unevaluatedProperties": false
+    }
+   }
+  },
+  "report_record": {
+   "allOf": [
+    {
+     "$ref": "#/$defs/report_fields"
+    },
+    {
+     "required": [
+      "schema",
+      "type"
+     ],
+     "properties": {
+      "schema": {
+       "const": "jsintel-report/1"
+      },
+      "type": {
+       "const": "report"
+      }
+     }
+    }
+   ],
+   "unevaluatedProperties": false
+  },
+  "summary_record": {
+   "allOf": [
+    {
+     "$ref": "#/$defs/summary_fields"
+    },
+    {
+     "required": [
+      "schema",
+      "type"
+     ],
+     "properties": {
+      "schema": {
+       "const": "jsintel-report/1"
+      },
+      "type": {
+       "const": "summary"
+      }
+     }
+    }
+   ],
+   "unevaluatedProperties": false
+  },
+  "with_file": {
+   "required": [
+    "file"
+   ],
+   "properties": {
+    "file": {
+     "type": "string"
+    }
+   }
+  },
+  "run_document": {
+   "type": "object",
+   "required": [
+    "schema",
+    "type",
+    "tool",
+    "inputs",
+    "findings",
+    "summary"
+   ],
+   "additionalProperties": false,
+   "properties": {
+    "schema": {
+     "const": "jsintel-report/1"
+    },
+    "type": {
+     "const": "run"
+    },
+    "tool": {
+     "type": "object",
+     "required": [
+      "name",
+      "version"
+     ],
+     "properties": {
+      "name": {
+       "const": "jsintel"
+      },
+      "version": {
+       "type": "string"
+      }
+     },
+     "additionalProperties": false
+    },
+    "inputs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "file",
+       "sha256",
+       "bytes",
+       "status",
+       "parse_errors"
+      ],
+      "properties": {
+       "file": {
+        "type": "string"
+       },
+       "discovered_from": {
+        "type": "string"
+       },
+       "sha256": {
+        "type": "string"
+       },
+       "bytes": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "status": {
+        "$ref": "#/$defs/status"
+       },
+       "parse_errors": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "skipped": {
+        "type": "string"
+       },
+       "public_path": {
+        "type": "string"
+       },
+       "input": {
+        "$ref": "#/$defs/input_info"
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "findings": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "endpoints",
+      "secrets",
+      "routes",
+      "libraries",
+      "scripts",
+      "graphql",
+      "dom_flows",
+      "hosts",
+      "sourcemaps"
+     ],
+     "properties": {
+      "endpoints": {
+       "type": "array",
+       "items": {
+        "allOf": [
+         {
+          "$ref": "#/$defs/with_file"
+         },
+         {
+          "$ref": "#/$defs/endpoint_open"
+         }
+        ],
+        "unevaluatedProperties": false
+       }
+      },
+      "secrets": {
+       "type": "array",
+       "items": {
+        "allOf": [
+         {
+          "$ref": "#/$defs/with_file"
+         },
+         {
+          "$ref": "#/$defs/secret_open"
+         }
+        ],
+        "unevaluatedProperties": false
+       }
+      },
+      "libraries": {
+       "type": "array",
+       "items": {
+        "allOf": [
+         {
+          "$ref": "#/$defs/with_file"
+         },
+         {
+          "$ref": "#/$defs/library_open"
+         }
+        ],
+        "unevaluatedProperties": false
+       }
+      },
+      "scripts": {
+       "type": "array",
+       "items": {
+        "allOf": [
+         {
+          "$ref": "#/$defs/with_file"
+         },
+         {
+          "$ref": "#/$defs/script_open"
+         }
+        ],
+        "unevaluatedProperties": false
+       }
+      },
+      "graphql": {
+       "type": "array",
+       "items": {
+        "allOf": [
+         {
+          "$ref": "#/$defs/with_file"
+         },
+         {
+          "$ref": "#/$defs/graphql_open"
+         }
+        ],
+        "unevaluatedProperties": false
+       }
+      },
+      "dom_flows": {
+       "type": "array",
+       "items": {
+        "allOf": [
+         {
+          "$ref": "#/$defs/with_file"
+         },
+         {
+          "$ref": "#/$defs/dom_flow_open"
+         }
+        ],
+        "unevaluatedProperties": false
+       }
+      },
+      "routes": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": [
+         "file",
+         "route"
+        ],
+        "properties": {
+         "file": {
+          "type": "string"
+         },
+         "route": {
+          "type": "string"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      "hosts": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": [
+         "file",
+         "host"
+        ],
+        "properties": {
+         "file": {
+          "type": "string"
+         },
+         "host": {
+          "type": "string"
+         }
+        },
+        "additionalProperties": false
+       }
+      },
+      "sourcemaps": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": [
+         "file",
+         "url"
+        ],
+        "properties": {
+         "file": {
+          "type": "string"
+         },
+         "url": {
+          "type": "string"
+         }
+        },
+        "additionalProperties": false
+       }
+      }
+     }
+    },
+    "summary": {
+     "$ref": "#/$defs/summary_fields"
+    },
+    "ai_review": {
+     "description": "The AI review section plus its observations (`items`).",
+     "allOf": [
+      {
+       "$ref": "#/$defs/ai_review"
+      },
+      {
+       "required": [
+        "items"
+       ],
+       "properties": {
+        "items": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/ai_observation"
+         }
+        }
+       }
+      }
+     ],
+     "unevaluatedProperties": false
+    }
+   }
+  },
+  "diff_document": {
+   "type": "object",
+   "required": [
+    "schema",
+    "type",
+    "changes"
+   ],
+   "properties": {
+    "schema": {
+     "const": "jsintel-report/1"
+    },
+    "type": {
+     "const": "diff"
+    },
+    "changes": {
+     "type": "array"
+    }
+   }
+  },
+  "endpoint_open": {
+   "type": "object",
+   "required": [
+    "method",
+    "url",
+    "kind",
+    "source",
+    "confidence",
+    "location"
+   ],
+   "properties": {
+    "method": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "url": {
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "http",
+      "websocket",
+      "eventsource",
+      "beacon"
+     ]
+    },
+    "source": {
+     "type": "string"
+    },
+    "confidence": {
+     "enum": [
+      "low",
+      "medium",
+      "high"
+     ]
+    },
+    "query_params": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "body_params": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "headers": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "location": {
+     "$ref": "#/$defs/location"
+    }
+   }
+  },
+  "secret_open": {
+   "type": "object",
+   "required": [
+    "kind",
+    "value",
+    "location",
+    "class",
+    "confidence"
+   ],
+   "properties": {
+    "kind": {
+     "type": "string"
+    },
+    "value": {
+     "type": "string"
+    },
+    "location": {
+     "$ref": "#/$defs/location"
+    },
+    "also_at": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/location"
+     },
+     "maxItems": 20
+    },
+    "note": {
+     "type": "string"
+    },
+    "class": {
+     "enum": [
+      "sensitive",
+      "public",
+      "unknown",
+      "example"
+     ]
+    },
+    "confidence": {
+     "enum": [
+      "low",
+      "medium",
+      "high"
+     ]
+    }
+   }
+  },
+  "library_open": {
+   "type": "object",
+   "required": [
+    "name",
+    "version",
+    "evidence",
+    "advisories_from"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    },
+    "name_source": {
+     "type": "string"
+    },
+    "evidence": {
+     "type": "string"
+    },
+    "advisories": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "advisories_from": {
+     "type": "string"
+    },
+    "version_status": {
+     "enum": [
+      "exact",
+      "conflict",
+      "ambiguous",
+      "unknown"
+     ]
+    },
+    "version_policy": {
+     "type": "string"
+    },
+    "version_candidates": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/version_candidate"
+     }
+    },
+    "version_evidence": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/version_evidence"
+     }
+    },
+    "version_abstained": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "possible_advisories": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "includes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/library"
+     }
+    },
+    "identity_basis": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "identity_confidence": {
+     "enum": [
+      "high",
+      "medium",
+      "low"
+     ]
+    }
+   }
+  },
+  "script_open": {
+   "type": "object",
+   "required": [
+    "url",
+    "source"
+   ],
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "source": {
+     "enum": [
+      "webpack_chunk",
+      "dynamic_import",
+      "next_manifest",
+      "string_ref",
+      "html_tag"
+     ]
+    }
+   }
+  },
+  "graphql_open": {
+   "type": "object",
+   "required": [
+    "operation",
+    "name",
+    "location"
+   ],
+   "properties": {
+    "operation": {
+     "type": "string"
+    },
+    "name": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "variables": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "hash": {
+     "type": "string"
+    },
+    "document": {
+     "type": "string"
+    },
+    "location": {
+     "$ref": "#/$defs/location"
+    }
+   }
+  },
+  "dom_flow_open": {
+   "type": "object",
+   "required": [
+    "sink",
+    "source",
+    "location"
+   ],
+   "properties": {
+    "sink": {
+     "type": "string"
+    },
+    "source": {
+     "type": "string"
+    },
+    "note": {
+     "type": "string"
+    },
+    "location": {
+     "$ref": "#/$defs/location"
+    }
+   }
+  },
+  "ai_observation_fields": {
+   "description": "jsintel-ai-observation/1: model inference tied to a quote that JSIntel found in the code at `location` (only verified observations are emitted). `observed` and `inferred` are the model's words, not checked.",
+   "type": "object",
+   "required": [
+    "id",
+    "origin",
+    "title",
+    "category",
+    "file",
+    "location",
+    "evidence",
+    "observed",
+    "inferred",
+    "review_relevance",
+    "confidence",
+    "limitations",
+    "provider",
+    "related_deterministic"
+   ],
+   "properties": {
+    "id": {
+     "type": "string",
+     "pattern": "^ai-[0-9a-f]{16}$"
+    },
+    "origin": {
+     "const": "ai"
+    },
+    "title": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 120
+    },
+    "category": {
+     "enum": [
+      "authentication",
+      "authorization",
+      "input-validation",
+      "identifier-generation",
+      "cryptography",
+      "session-token-handling",
+      "data-exposure",
+      "workflow-state",
+      "dangerous-sink",
+      "configuration",
+      "third-party-integration",
+      "untrusted-instruction-in-source"
+     ]
+    },
+    "file": {
+     "type": "string"
+    },
+    "location": {
+     "type": "object",
+     "required": [
+      "start_byte",
+      "end_byte",
+      "line",
+      "column",
+      "end_line",
+      "verified"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "start_byte": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "end_byte": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "line": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "column": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "end_line": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "verified": {
+       "const": true
+      }
+     }
+    },
+    "evidence": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "object",
+      "required": [
+       "quote",
+       "redacted"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "quote": {
+        "type": "string",
+        "minLength": 1
+       },
+       "redacted": {
+        "type": "boolean"
+       }
+      }
+     }
+    },
+    "observed": {
+     "type": "string",
+     "minLength": 1
+    },
+    "inferred": {
+     "type": "string"
+    },
+    "review_relevance": {
+     "enum": [
+      "info",
+      "review",
+      "priority-review"
+     ]
+    },
+    "confidence": {
+     "type": "object",
+     "required": [
+      "model_reported",
+      "basis"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "model_reported": {
+       "enum": [
+        "low",
+        "medium",
+        "high",
+        "unstated"
+       ]
+      },
+      "basis": {
+       "type": "string"
+      }
+     }
+    },
+    "limitations": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "provider": {
+     "type": "object",
+     "required": [
+      "host",
+      "model",
+      "prompt_version"
+     ],
+     "additionalProperties": false,
+     "properties": {
+      "host": {
+       "type": "string"
+      },
+      "model": {
+       "type": "string"
+      },
+      "prompt_version": {
+       "type": "string"
+      }
+     }
+    },
+    "related_deterministic": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "ai_observation_record": {
+   "allOf": [
+    {
+     "$ref": "#/$defs/ai_observation_fields"
+    },
+    {
+     "required": [
+      "schema",
+      "type"
+     ],
+     "properties": {
+      "schema": {
+       "const": "jsintel-report/1"
+      },
+      "type": {
+       "const": "ai_observation"
+      }
+     }
+    }
+   ],
+   "unevaluatedProperties": false
+  },
+  "ai_observation": {
+   "allOf": [
+    {
+     "$ref": "#/$defs/ai_observation_fields"
+    }
+   ],
+   "unevaluatedProperties": false
+  },
+  "ai_review": {
+   "description": "The AI review section (present only with --ai-scan). status: complete, incomplete (with reason) or skipped (dry run, no consent).",
+   "type": "object",
+   "required": [
+    "status",
+    "provider",
+    "host",
+    "model",
+    "prompt_version",
+    "files",
+    "chunks",
+    "chunks_reviewed",
+    "chunks_failed",
+    "chunks_skipped",
+    "chunks_cached",
+    "reviewed_bytes",
+    "first_party_bytes",
+    "library_bytes_skipped",
+    "coverage",
+    "observations",
+    "unverified_dropped",
+    "invalid_dropped",
+    "redactions",
+    "input_tokens",
+    "output_tokens",
+    "tokens_estimated",
+    "note"
+   ],
+   "properties": {
+    "status": {
+     "enum": [
+      "complete",
+      "incomplete",
+      "skipped"
+     ]
+    },
+    "reason": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string"
+    },
+    "model": {
+     "type": "string"
+    },
+    "prompt_version": {
+     "type": "string"
+    },
+    "files": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "chunks": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "chunks_reviewed": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "chunks_failed": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "chunks_skipped": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "chunks_cached": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "reviewed_bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "first_party_bytes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "library_bytes_skipped": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "observations": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "unverified_dropped": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "invalid_dropped": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "redactions": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "input_tokens": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "output_tokens": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "coverage": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1
+    },
+    "tokens_estimated": {
+     "type": "boolean"
+    },
+    "skipped_files": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "file",
+       "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "file": {
+        "type": "string"
+       },
+       "reason": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "failed_chunks": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "file",
+       "chunk",
+       "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "file": {
+        "type": "string"
+       },
+       "chunk": {
+        "type": "string"
+       },
+       "reason": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "note": {
+     "type": "string"
+    }
+   }
+  }
+ }
+}

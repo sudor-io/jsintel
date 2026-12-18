@@ -150,30 +150,67 @@ pub fn apply(libs: &mut [Library], adv: &Advisories) {
 }
 
 /// Same, naming the source (e.g. "osv export" for `--osv-db`).
+///
+/// Confirmed advisories need an exact version of an identity of at least medium confidence. A
+/// weak identity's exact version, and the candidates of an undecided version, get OSV's answer as
+/// possible advisories (replacing the built-in table's) — never as confirmed ones.
 pub fn apply_from(libs: &mut [Library], adv: &Advisories, source: &str) {
-    // Only exact versions: an unknown or undecided version has no advisory answer, and an
-    // empty OSV answer for it must not read as "no known vulnerabilities".
     for l in libs.iter_mut() {
         // packages a library includes are findings too
         apply_from(&mut l.includes, adv, source);
-        if !l.version_is_exact() {
+        let weak = l.identity_confidence.as_deref() == Some("low");
+        if l.version_is_exact() {
+            // an unknown or undecided version has no advisory answer, and an empty OSV answer
+            // for it must not read as "no known vulnerabilities"
+            let Some(list) = adv.get(&(l.name.clone(), l.version.clone())) else { continue };
+            if weak {
+                l.possible_advisories = list.iter().map(|a| format!("if this is {} {} (weak identity): {a}", l.name, l.version)).collect();
+            } else {
+                l.advisories = list.clone();
+            }
+            l.advisories_from = source.into();
             continue;
         }
-        if let Some(list) = adv.get(&(l.name.clone(), l.version.clone())) {
-            l.advisories = list.clone();
+        let mut answered = false;
+        let mut lines = Vec::new();
+        for c in candidates(l) {
+            if let Some(list) = adv.get(&(l.name.clone(), c.clone())) {
+                answered = true;
+                lines.extend(list.iter().map(|a| format!("if {c}: {a}")));
+            }
+        }
+        if answered {
+            lines.dedup();
+            l.possible_advisories = lines;
             l.advisories_from = source.into();
         }
     }
 }
 
-/// Unique (name, version) pairs of libraries (and the packages they include) whose version is
-/// exact.
+/// At most this many candidate versions of one undecided finding are looked up.
+const MAX_CANDIDATES: usize = 10;
+
+/// The candidate versions of an undecided finding that name one release (`1.2.3`, not ranges).
+fn candidates(l: &Library) -> Vec<String> {
+    l.version_candidates
+        .iter()
+        .map(|c| c.version.clone())
+        .filter(|v| v.split('.').count() >= 3 && v.bytes().next().is_some_and(|b| b.is_ascii_digit()) && !v.contains(char::is_whitespace))
+        .take(MAX_CANDIDATES)
+        .collect()
+}
+
+/// Unique (name, version) pairs to look up: exact versions of libraries (and the packages they
+/// include), and the candidates of undecided ones.
 pub fn unique<'a>(libs: impl IntoIterator<Item = &'a Library>) -> Vec<(String, String)> {
     libs.into_iter()
         .flat_map(Library::with_included)
         // a name only as a banner wrote it could be another npm package's: no lookups for it
-        .filter(|l| l.version_is_exact() && l.name_source.as_deref() != Some("banner-unverified"))
-        .map(|l| (l.name.clone(), l.version.clone()))
+        .filter(|l| l.name_source.as_deref() != Some("banner-unverified"))
+        .flat_map(|l| {
+            let versions = if l.version_is_exact() { vec![l.version.clone()] } else { candidates(l) };
+            versions.into_iter().map(|v| (l.name.clone(), v))
+        })
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -200,6 +237,7 @@ mod tests {
             includes: vec![],
             identity_basis: vec![],
             identity_confidence: None,
+            extent: Default::default(),
         }
     }
 
@@ -223,5 +261,28 @@ mod tests {
         apply(&mut libs, &adv);
         assert_eq!(libs[0].advisories, ["GHSA-x"]);
         assert_eq!(libs[1].advisories_from, "built-in");
+    }
+
+    #[test]
+    fn weak_identities_and_candidates_get_possible_advisories_only() {
+        let mut weak = lib("3.4.1", Some("exact"));
+        weak.advisories = vec![];
+        weak.identity_confidence = Some("low".into());
+        let mut open = lib("unknown", Some("ambiguous"));
+        open.advisories = vec![];
+        open.version_candidates = ["3.4.0", "3.4.1"]
+            .iter()
+            .map(|v| jsintel_core::VersionCandidate { version: v.to_string(), groups: 1, support_permille: None })
+            .collect();
+        let mut libs = vec![weak, open];
+        assert_eq!(unique(&libs), [("jquery".to_string(), "3.4.0".to_string()), ("jquery".to_string(), "3.4.1".to_string())]);
+        let mut adv = Advisories::new();
+        adv.insert(("jquery".into(), "3.4.1".into()), vec!["GHSA-x".into()]);
+        adv.insert(("jquery".into(), "3.4.0".into()), vec![]);
+        apply(&mut libs, &adv);
+        assert!(libs[0].advisories.is_empty());
+        assert_eq!(libs[0].possible_advisories, ["if this is jquery 3.4.1 (weak identity): GHSA-x"]);
+        assert!(libs[1].advisories.is_empty());
+        assert_eq!(libs[1].possible_advisories, ["if 3.4.1: GHSA-x"]);
     }
 }

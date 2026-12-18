@@ -1,4 +1,6 @@
+mod ai;
 mod diff;
+mod output;
 mod style;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,10 +19,14 @@ use walkdir::WalkDir;
 
 #[derive(Copy, Clone, ValueEnum)]
 enum Format {
-    /// One JSON report per file, one per line.
+    /// One JSON report per file, one per line, then a summary record (schema jsintel-report/1).
     Jsonl,
     /// Human-readable summary.
     Text,
+    /// One JSON document: inputs, findings, summary (schema jsintel-report/1).
+    Json,
+    /// SARIF 2.1.0: sensitive secrets, confirmed advisories, DOM XSS hints.
+    Sarif,
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -122,7 +128,7 @@ struct Cli {
     inputs: Vec<String>,
     #[arg(short, long, value_enum, default_value_t = Format::Text)]
     format: Format,
-    /// Drop endpoints below this confidence.
+    /// Drop endpoints and secrets below this confidence.
     #[arg(short = 'c', long, value_enum, default_value_t = MinConf::Low)]
     min_confidence: MinConf,
     /// Print secret values in full (redacted by default).
@@ -223,6 +229,22 @@ struct Cli {
     /// application's original sources.
     #[arg(long)]
     no_sourcemaps: bool,
+    /// Opt-in AI review of the local inputs: PROVIDER:MODEL[:KEY], e.g. `nvidia:MODEL`,
+    /// `openrouter:MODEL:free`, `ollama:qwen2.5-coder:7b`. The key comes from the provider's
+    /// variable (e.g. NVIDIA_API_KEY), JSINTEL_AI_API_KEY, `:env:NAME`, or the spec itself
+    /// (warned: shell history). Code is redacted and sent only after consent. Model output is
+    /// reported as inference, separately from the findings. Not with URL inputs.
+    #[arg(long, value_name = "PROVIDER:MODEL[:KEY]")]
+    ai_scan: Option<String>,
+    /// With --ai-scan: print the exact redacted requests on stderr; send nothing.
+    #[arg(long, requires = "ai_scan")]
+    ai_dry_run: bool,
+    /// With --ai-scan: consent without a prompt (scripts, CI).
+    #[arg(long, requires = "ai_scan")]
+    ai_yes: bool,
+    /// With --ai-scan: input-token budget for the run; chunks beyond it are listed as not sent.
+    #[arg(long, value_name = "N", requires = "ai_scan", default_value_t = ai::DEFAULT_MAX_TOKENS)]
+    ai_max_tokens: usize,
 }
 
 /// Extensions picked up when walking a directory: every input type the analyser parses
@@ -337,29 +359,57 @@ fn local_maps(file: &Path, report: &mut Report, text: &str, opts: &Options, incl
 }
 
 /// Files given explicitly are always analysed; directories are walked for `exts`
-/// (compared case-insensitively).
-fn collect(paths: &[PathBuf], exts: &[String]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+/// (compared case-insensitively). A directory written by `--save` is read completely: files its
+/// `index.jsonl` lists as scripts or pages, and older save names that put the query after the
+/// extension (`a.js__v_1.2`), are kept whatever their extension. Every other file left out is
+/// counted, never dropped silently.
+fn collect(paths: &[PathBuf], exts: &[String]) -> Collected {
+    let mut c = Collected::default();
+    let ext_ok = |e: &str| exts.iter().any(|x| x.eq_ignore_ascii_case(e));
     for p in paths {
-        if p.is_dir() {
-            out.extend(
-                WalkDir::new(p)
-                    .into_iter()
-                    .filter_map(Result::ok)
-                    .filter(|e| e.file_type().is_file())
-                    .map(|e| e.into_path())
-                    .filter(|p| {
-                        p.extension()
-                            .and_then(|e| e.to_str())
-                            .is_some_and(|e| exts.iter().any(|x| x.eq_ignore_ascii_case(e)))
-                            && !is_declaration_file(p)
-                    }),
-            );
-        } else {
-            out.push(p.clone());
+        if !p.is_dir() {
+            c.files.push(p.clone());
+            continue;
+        }
+        let saved = saved_inputs(p);
+        for e in WalkDir::new(p).sort_by_file_name().into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file()) {
+            let f = e.into_path();
+            if f.file_name().is_some_and(|n| n == "index.jsonl") || is_declaration_file(&f) {
+                continue;
+            }
+            let by_ext = f.extension().and_then(|e| e.to_str()).is_some_and(ext_ok);
+            // `name.js__query` (saves before 0.2): the extension sits before the first `__`.
+            let old_save = f
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.split_once("__"))
+                .and_then(|(head, _)| head.rsplit_once('.'))
+                .is_some_and(|(_, e)| ext_ok(e));
+            if by_ext || old_save || saved.contains(&f) {
+                c.files.push(f);
+            } else {
+                c.skipped += 1;
+            }
         }
     }
-    out
+    c
+}
+
+#[derive(Default)]
+struct Collected {
+    files: Vec<PathBuf>,
+    /// Files under the given directories left out (extension not in `--ext`).
+    skipped: usize,
+}
+
+/// Scripts and pages a `--save` directory's `index.jsonl` lists (paths relative to it).
+fn saved_inputs(dir: &Path) -> std::collections::HashSet<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(dir.join("index.jsonl")) else { return Default::default() };
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| matches!(v.get("kind").and_then(|k| k.as_str()), Some("script" | "page")))
+        .filter_map(|v| v.get("path").and_then(|p| p.as_str()).map(|p| dir.join(p)))
+        .collect()
 }
 
 /// `--ext js,ts` → `["js", "ts"]` (leading dots and blanks ignored).
@@ -427,6 +477,8 @@ fn load_jsonl(p: &Path) -> Result<Vec<Report>, String> {
     text.lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
+        // `type: "summary"` (and any later non-report record) is not a report; 0.1 reports have no type
+        .filter(|(_, l)| serde_json::from_str::<serde_json::Value>(l).map_or(true, |v| v.get("type").and_then(|t| t.as_str()).is_none_or(|t| t == "report")))
         .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("{}:{}: {e}", p.display(), i + 1)))
         .collect()
 }
@@ -512,6 +564,14 @@ fn write_library(w: &mut impl Write, l: &Library) -> io::Result<()> {
     }
     write!(w, "  {} {} {} {}", paint(style::LIBRARY, "[library]"), paint(style::BOLD, &l.name), l.version, paint(style::DIM, format!("({})", l.evidence)))?;
     if l.advisories.is_empty() {
+        // a weak identity's advisories are possible only (they apply if the name is right)
+        if !l.possible_advisories.is_empty() {
+            writeln!(w, " — {} {}:", l.identity_confidence.as_deref().unwrap_or("weak"), paint(style::DIM, "identity, possible advisories"))?;
+            for a in &l.possible_advisories {
+                writeln!(w, "      {}", paint(style::DIM, format!("possible: {a}")))?;
+            }
+            return Ok(());
+        }
         if l.advisories_from.starts_with("osv") {
             write!(w, " — no known vulnerabilities in OSV")?;
         }
@@ -625,10 +685,15 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
-fn emit(r: &mut Report, cli: &Cli, min: Confidence, w: &mut impl Write, crawling: bool) -> io::Result<()> {
+fn emit(r: &mut Report, cli: &Cli, min: Confidence, w: &mut impl Write, crawling: bool, doc: &mut Vec<Report>) -> io::Result<()> {
     r.endpoints.retain(|e| e.confidence >= min);
+    r.secrets.retain(|s| s.confidence >= min);
     match cli.format {
-        Format::Jsonl => serde_json::to_writer(&mut *w, r).map_err(io::Error::other).and_then(|_| writeln!(w)),
+        Format::Jsonl => serde_json::to_writer(&mut *w, &output::report_record(r)).map_err(io::Error::other).and_then(|_| writeln!(w)),
+        Format::Json | Format::Sarif => {
+            doc.push(r.clone());
+            Ok(())
+        }
         // While crawling, files with nothing in them are just noise.
         Format::Text if crawling && !has_findings(r) => Ok(()),
         Format::Text => print_text(r, w),
@@ -714,11 +779,21 @@ struct Totals {
     graphql: usize,
     dom_flows: usize,
     libraries: usize,
+    /// inputs not analysed completely: partial, skipped, failed
+    partial: usize,
+    skipped: usize,
+    failed: usize,
 }
 
 impl Totals {
     fn add(&mut self, r: &Report) {
         self.files += 1;
+        match r.status() {
+            AnalysisStatus::Partial => self.partial += 1,
+            AnalysisStatus::Skipped => self.skipped += 1,
+            AnalysisStatus::Failed => self.failed += 1,
+            AnalysisStatus::Complete => {}
+        }
         self.endpoints += r.endpoints.len();
         self.secrets += r.secrets.len();
         self.routes += r.routes.len();
@@ -739,6 +814,12 @@ impl Totals {
             n(self.dom_flows, "DOM XSS hint", "DOM XSS hints"),
             n(self.libraries, "library", "libraries"),
         );
+        let incomplete: Vec<String> = [(self.partial, "partial"), (self.skipped, "skipped"), (self.failed, "failed")]
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect();
+        let line = if incomplete.is_empty() { line } else { format!("{line} ({} — see their reports)", incomplete.join(", ")) };
         writeln!(w, "\n{}", paint(style::HEADER, line))
     }
 }
@@ -837,6 +918,25 @@ fn run(cli: Cli) -> i32 {
     };
     let (urls, paths): (Vec<&String>, Vec<&String>) =
         cli.inputs.iter().partition(|i| i.starts_with("http://") || i.starts_with("https://"));
+    // AI review: local inputs only (D-011); settled before any work.
+    let ai_setup = match &cli.ai_scan {
+        Some(_) if !urls.is_empty() => {
+            eprintln!("jsintel: --ai-scan reviews local files only; crawl with --save DIR first, then run --ai-scan on DIR");
+            return 2;
+        }
+        Some(_) if cli.diff.is_some() => {
+            eprintln!("jsintel: --ai-scan cannot be combined with --diff");
+            return 2;
+        }
+        Some(spec) => match ai::setup(spec, cli.ai_dry_run) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("jsintel: {e}");
+                return 2;
+            }
+        },
+        None => None,
+    };
 
     let choice = cli.color.choice();
     if !cli.no_banner && io::stderr().is_terminal() {
@@ -847,6 +947,13 @@ fn run(cli: Cli) -> i32 {
     let mut w = io::BufWriter::new(anstream::AutoStream::new(io::stdout().lock(), choice));
     let mut code = 0;
     let mut totals = Totals::default();
+    // machine-readable run summary (jsonl, json) and the buffered reports of json/sarif
+    let mut run = output::Summary::default();
+    let mut doc: Vec<Report> = Vec::new();
+    if cli.diff.is_some() && matches!(cli.format, Format::Sarif) {
+        eprintln!("jsintel: --diff prints changes as text, jsonl or json, not sarif");
+        return 2;
+    }
 
     // --diff: collect this run's surface instead of printing it.
     let old = match &cli.diff {
@@ -855,6 +962,7 @@ fn run(cli: Cli) -> i32 {
                 let mut s = diff::Surface::default();
                 for mut r in reports {
                     r.endpoints.retain(|e| e.confidence >= min);
+                    r.secrets.retain(|s| s.confidence >= min);
                     s.add(&r);
                 }
                 Some(s)
@@ -889,7 +997,17 @@ fn run(cli: Cli) -> i32 {
         eprintln!("jsintel: --ext needs at least one extension");
         return 2;
     }
-    let mut files: Vec<(PathBuf, u64)> = collect(&paths.iter().map(PathBuf::from).collect::<Vec<_>>(), &exts)
+    let collected = collect(&paths.iter().map(PathBuf::from).collect::<Vec<_>>(), &exts);
+    run.skipped_by_extension = collected.skipped;
+    if collected.skipped > 0 {
+        eprintln!(
+            "jsintel: {} file(s) in the given directories skipped: extension not in --ext ({}); name them or widen --ext",
+            collected.skipped,
+            exts.join(",")
+        );
+    }
+    let mut files: Vec<(PathBuf, u64)> = collected
+        .files
         .into_iter()
         .map(|p| {
             let n = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
@@ -956,16 +1074,20 @@ fn run(cli: Cli) -> i32 {
             _ => report,
         })
         .collect();
-    // Client routes found in any file (the router config is usually in one chunk,
-    // page links in all of them).
-    let routes: BTreeSet<String> = reports.iter().flat_map(|r| r.routes.iter().cloned()).collect();
-    for r in &mut reports {
-        jsintel_analyze::drop_client_routes(&mut r.endpoints, &routes);
-    }
+    // Client routes are matched against string hits within each file only (in the analyser):
+    // a run-wide match made one file's findings depend on which other files were given.
     reports.extend(from_maps);
     reports.extend(unread);
     let (total, failed_n) = (reports.len(), reports.iter().filter(|r| r.status() == AnalysisStatus::Failed).count());
-    let incomplete = reports.iter().filter(|r| r.status() != AnalysisStatus::Complete).count();
+    // Original sources rebuilt from source maps are derived inputs: often Flow or TypeScript in a
+    // `.js` name, so they may parse only partly. Their own reports say so; the run's exit code is
+    // decided by the inputs the caller gave (and fully analysed bundles stay a clean run).
+    let incomplete = reports.iter().filter(|r| r.status() != AnalysisStatus::Complete && !is_map_source(r)).count();
+    let map_partial = reports.iter().filter(|r| r.status() != AnalysisStatus::Complete && is_map_source(r)).count();
+    run.map_sources_partial = map_partial;
+    if map_partial > 0 {
+        eprintln!("jsintel: {map_partial} original source(s) from source maps analysed partly (see their reports); not counted in the exit code");
+    }
     if total > 0 && failed_n == total && loaded.is_empty() {
         code = worse(code, 1);
     } else if incomplete > 0 {
@@ -987,7 +1109,10 @@ fn run(cli: Cli) -> i32 {
             });
             match found {
                 Ok(adv) => reports.iter_mut().for_each(|r| osv::apply(&mut r.libraries, &adv)),
-                Err(e) => eprintln!("jsintel: OSV lookup failed, built-in advisories kept: {e}"),
+                Err(e) => {
+                    eprintln!("jsintel: OSV lookup failed, built-in advisories kept: {e}");
+                    run.notes.push(format!("OSV lookup failed, built-in advisories kept: {e}"));
+                }
             }
         }
     }
@@ -1000,18 +1125,55 @@ fn run(cli: Cli) -> i32 {
                 let adv = db.lookup(&libs);
                 reports.iter_mut().for_each(|r| osv::apply_from(&mut r.libraries, &adv, "osv export"));
             }
-            Err(e) => eprintln!("jsintel: --osv-db: {e}; built-in advisories kept"),
+            Err(e) => {
+                eprintln!("jsintel: --osv-db: {e}; built-in advisories kept");
+                run.notes.push(format!("--osv-db: {e}; built-in advisories kept"));
+            }
+        }
+    }
+    let mut ai_related = ai::Related::new();
+    let mut ai_unusable = std::collections::HashSet::new();
+    if ai_setup.is_some() {
+        for r in &reports {
+            ai::related_of(r, &mut ai_related);
+            if matches!(r.status(), AnalysisStatus::Failed | AnalysisStatus::Skipped) {
+                ai_unusable.insert(r.file.clone());
+            }
         }
     }
     for mut r in reports {
         if let Some(s) = &mut surface {
             r.endpoints.retain(|e| e.confidence >= min);
+            r.secrets.retain(|s| s.confidence >= min);
             s.add(&r);
-        } else if emit(&mut r, &cli, min, &mut w, false).is_err() {
+        } else if emit(&mut r, &cli, min, &mut w, false, &mut doc).is_err() {
             return 0; // broken pipe
         } else {
             totals.add(&r);
+            run.add(&r);
         }
+    }
+    // The AI review runs after the deterministic results are written and never changes them.
+    if let Some(setup) = &ai_setup {
+        let sources = ai::sources(&files, &ai_unusable, opts.max_bytes as u64, opts.encoding);
+        let flags = ai::Flags { dry_run: cli.ai_dry_run, yes: cli.ai_yes, max_tokens: cli.ai_max_tokens, timeout: Duration::from_secs(cli.timeout.max(ai::MIN_TIMEOUT_SECS)) };
+        let out = ai::run(&rt, setup, sources, &ai_related, &flags);
+        if out.partial {
+            code = worse(code, 4);
+        }
+        let written = match cli.format {
+            Format::Jsonl => out.observations.iter().try_for_each(|o| {
+                serde_json::to_writer(&mut w, &output::ai_record(o)).map_err(io::Error::other)?;
+                writeln!(w)
+            }),
+            Format::Text => ai::print_text(&mut w, &out.summary, &out.observations),
+            Format::Json | Format::Sarif => Ok(()),
+        };
+        if written.is_err() {
+            return 0; // broken pipe
+        }
+        run.ai_review = Some(out.summary);
+        run.ai_observations = out.observations;
     }
     // A one-line total after local files, for people reading in a terminal (never in
     // piped or JSON output, which stay exactly as before).
@@ -1073,19 +1235,21 @@ fn run(cli: Cli) -> i32 {
         let mut broken = false;
         let mut crawl_incomplete = 0usize;
         let result = rt.block_on(crawl(seeds, cfg, |mut r| {
-            if r.status() != AnalysisStatus::Complete {
+            if r.status() != AnalysisStatus::Complete && !is_map_source(&r) {
                 crawl_incomplete += 1;
             }
             if broken {
                 return;
             }
             r.endpoints.retain(|e| e.confidence >= min);
+            r.secrets.retain(|s| s.confidence >= min);
             if let Some(s) = &mut surface {
                 s.add(&r);
                 return;
             }
             summary.add(&r);
-            broken = emit(&mut r, &cli, min, &mut w, true).is_err() || w.flush().is_err();
+            run.add(&r);
+            broken = emit(&mut r, &cli, min, &mut w, true, &mut doc).is_err() || w.flush().is_err();
         }));
         match result {
             Ok(stats) => {
@@ -1094,6 +1258,7 @@ fn run(cli: Cli) -> i32 {
                 }
                 let _ = w.flush();
                 print_stats(&stats);
+                run.notes.extend(stats.errors.iter().cloned());
                 if stats.pages + stats.scripts == 0 {
                     code = worse(code, 1);
                 } else if crawl_incomplete > 0 {
@@ -1114,14 +1279,42 @@ fn run(cli: Cli) -> i32 {
                 serde_json::to_writer(&mut w, i).map_err(io::Error::other)?;
                 writeln!(w)
             }),
+            Format::Json => serde_json::to_writer_pretty(&mut w, &serde_json::json!({ "schema": output::SCHEMA, "type": "diff", "changes": items }))
+                .map_err(io::Error::other)
+                .and_then(|_| writeln!(w)),
+            Format::Sarif => Ok(()),
         };
         // Changes are reported, but an incomplete or failed run takes precedence (4, 1, 2).
         if written.is_ok() && !items.is_empty() && code == 0 {
             code = 3;
         }
     }
+    if surface.is_none() {
+        let written = match cli.format {
+            Format::Jsonl => serde_json::to_writer(&mut w, &output::summary_record(&run)).map_err(io::Error::other).and_then(|_| writeln!(w)),
+            Format::Json => serde_json::to_writer_pretty(&mut w, &output::json_document(&doc, &run)).map_err(io::Error::other).and_then(|_| writeln!(w)),
+            Format::Sarif => {
+                let mut log = output::sarif(&doc);
+                if run.ai_review.is_some() {
+                    if let Some(runs) = log["runs"].as_array_mut() {
+                        runs.push(output::sarif_ai_run(&run.ai_observations));
+                    }
+                }
+                serde_json::to_writer_pretty(&mut w, &log).map_err(io::Error::other).and_then(|_| writeln!(w))
+            }
+            Format::Text => Ok(()),
+        };
+        if written.is_err() {
+            return 0; // broken pipe
+        }
+    }
     let _ = w.flush();
     code
+}
+
+/// A source rebuilt from a source map (`<map>!<original path>`), not an input the caller gave.
+fn is_map_source(r: &Report) -> bool {
+    r.discovered_from.is_some() && r.file.contains('!') && !r.file.ends_with("!inline-map")
 }
 
 /// Exit codes by precedence: 2 invalid invocation > 1 failure > 4 partial > 3 changes > 0.

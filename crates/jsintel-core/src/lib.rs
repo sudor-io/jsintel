@@ -77,6 +77,10 @@ pub struct Secret {
     /// Redacted preview, or the full value when the caller opted in.
     pub value: String,
     pub location: Location,
+    /// Further places the same value occurs in this input (at most 20); `location` is the
+    /// strongest occurrence (a live assignment rather than a documentation example).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub also_at: Vec<Location>,
     /// How to judge it, e.g. that a key type is public by design.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub note: Option<String>,
@@ -202,6 +206,32 @@ pub struct Library {
     /// the kind of evidence, not a probability for this finding.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub identity_confidence: Option<String>,
+    /// Byte range of the library's code in the analysed text, when known. Not serialised: used
+    /// locally (the AI review skips identified library code); reports are unchanged.
+    #[serde(skip)]
+    pub extent: Extent,
+}
+
+/// A library's byte range in the analysed text: local metadata that is never serialised and
+/// never takes part in comparisons (a report read back from JSON equals the one written).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Extent(pub Option<(u32, u32)>);
+
+impl PartialEq for Extent {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Extent {}
+impl PartialOrd for Extent {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Extent {
+    fn cmp(&self, _: &Self) -> std::cmp::Ordering {
+        std::cmp::Ordering::Equal
+    }
 }
 
 impl Library {

@@ -5,8 +5,17 @@ fn run(src: &str) -> Report {
     analyze("t.js", src, &Options::default())
 }
 
+/// (name, version, advisories that apply: confirmed, or possible for a weak identity).
 fn libs(r: &Report) -> Vec<(String, String, usize)> {
-    r.libraries.iter().map(|l| (l.name.clone(), l.version.clone(), l.advisories.len())).collect()
+    r.libraries.iter().map(|l| (l.name.clone(), l.version.clone(), l.advisories.len() + l.possible_advisories.len())).collect()
+}
+
+/// Snippets without the library's code (a banner, one code constant) are weak identities: since
+/// v0.2 (S4, E30) their advisories are possible, never confirmed.
+fn no_confirmed(r: &Report) {
+    for l in &r.libraries {
+        assert!(l.advisories.is_empty(), "{}: {:?}", l.name, l.advisories);
+    }
 }
 
 #[test]
@@ -25,6 +34,7 @@ fn banners() {
         ("jquery".into(), "3.4.1".into(), 1),
         ("react-dom".into(), "16.13.1".into(), 0),
     ]);
+    no_confirmed(&r);
 }
 
 #[test]
@@ -32,6 +42,7 @@ fn version_constants_in_minified_code() {
     let r = run(r#"var f="1.12.4",S=function(e,t){};S.fn=S.prototype={jquery:f,constructor:S,length:0};
         var ng={full:"1.8.2",major:1,minor:8,dot:2,codeName:"meteoric-mining"};"#);
     assert_eq!(libs(&r), [("angular".into(), "1.8.2".into(), 1), ("jquery".into(), "1.12.4".into(), 3)]);
+    no_confirmed(&r);
     assert_eq!(r.libraries[1].evidence, "jQuery.fn.jquery");
 }
 

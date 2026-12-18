@@ -39,7 +39,7 @@ pub enum LanguageChoice {
 #[derive(Debug, Clone)]
 pub struct Decoded {
     pub text: String,
-    /// `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16be`.
+    /// `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16be`, `utf-32le`, `utf-32be`.
     pub encoding: &'static str,
     /// Some input could not be decoded and was replaced (U+FFFD).
     pub lossy: bool,
@@ -127,6 +127,31 @@ fn utf16(
     }
 }
 
+/// UTF-32 with a BOM (rare, but valid HTML/JS encodings): invalid scalars and a trailing partial
+/// unit become U+FFFD and mark the text lossy.
+fn utf32(bytes: &[u8], little: bool, label: &'static str) -> Decoded {
+    let mut text = String::with_capacity(bytes.len() / 4 + 1);
+    let mut bad = 0usize;
+    for ch in bytes.chunks(4) {
+        let c = (ch.len() == 4)
+            .then(|| {
+                let a = [ch[0], ch[1], ch[2], ch[3]];
+                char::from_u32(if little { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) })
+            })
+            .flatten();
+        match c {
+            Some(c) => text.push(c),
+            None => {
+                bad += 1;
+                text.push(char::REPLACEMENT_CHARACTER);
+            }
+        }
+    }
+    let diagnostics =
+        if bad > 0 { vec![diag("lossy-decoding", format!("{bad} invalid UTF-32 unit(s) replaced by U+FFFD"))] } else { vec![] };
+    Decoded { text, encoding: label, lossy: bad > 0, diagnostics }
+}
+
 fn utf8(bytes: &[u8]) -> Decoded {
     let label = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         "utf-8-bom"
@@ -180,6 +205,11 @@ pub fn decode(bytes: &[u8], choice: EncodingChoice) -> Decoded {
         EncodingChoice::Auto => {
             if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
                 utf8(bytes)
+            } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE, 0x00, 0x00]) {
+                // UTF-32 BOMs first: the little-endian one starts with the UTF-16 LE BOM.
+                utf32(rest, true, "utf-32le")
+            } else if let Some(rest) = bytes.strip_prefix(&[0x00, 0x00, 0xFE, 0xFF]) {
+                utf32(rest, false, "utf-32be")
             } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
                 utf16(rest, true, "utf-16le", vec![])
             } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
@@ -208,6 +238,33 @@ pub fn decode(bytes: &[u8], choice: EncodingChoice) -> Decoded {
 
 /// A whole HTML document (not JavaScript that happens to contain markup in a string): only
 /// what the text starts with counts, after a BOM, whitespace and HTML comments.
+/// HTML-like comments (ECMAScript Annex B, classic scripts): a line whose first non-blank
+/// characters are `<!--` or `-->` is a comment to its end. The parser does not accept them, so they
+/// become spaces of the same length (offsets and lines unchanged). Only line starts are touched,
+/// never `<!--` in the middle of code or strings. `None` when there is none.
+pub fn blank_html_like_comments(text: &str) -> Option<String> {
+    if !text.contains("<!--") && !text.contains("-->") {
+        return None;
+    }
+    let mut out = text.as_bytes().to_vec();
+    let mut changed = false;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let lead = body.len() - body.trim_start_matches([' ', '\t']).len();
+        let rest = &body[lead..];
+        if rest.starts_with("<!--") || rest.starts_with("-->") {
+            for b in &mut out[start + lead..start + body.len()] {
+                *b = b' ';
+            }
+            changed = true;
+        }
+        start += line.len();
+    }
+    // Whole characters (from the marker to the line end) became spaces: still valid UTF-8.
+    changed.then(|| String::from_utf8(out).expect("whole characters replaced by spaces"))
+}
+
 pub fn looks_like_html(text: &str) -> bool {
     let mut t = text.trim_start_matches('\u{feff}').trim_start();
     for _ in 0..8 {
@@ -629,6 +686,21 @@ mod tests {
     }
 
     const JS: &str = "fetch('/api/users/1');\nconst e = '😀';\r\nfetch(\"/api/x\");\n";
+
+    #[test]
+    fn utf32_with_bom() {
+        let src = "const u = \"/api/\u{1F600}\";";
+        let mut le = vec![0xFF, 0xFE, 0, 0];
+        let mut be = vec![0, 0, 0xFE, 0xFF];
+        for c in src.chars() {
+            le.extend((c as u32).to_le_bytes());
+            be.extend((c as u32).to_be_bytes());
+        }
+        for (bytes, label) in [(le, "utf-32le"), (be, "utf-32be")] {
+            let d = decode(&bytes, EncodingChoice::Auto);
+            assert_eq!((d.text.as_str(), d.encoding, d.lossy), (src, label, false));
+        }
+    }
 
     #[test]
     fn utf8_with_and_without_bom() {

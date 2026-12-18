@@ -1319,7 +1319,12 @@ impl<'a> Visit<'a> for CallVisitor<'_, '_> {
             .map(|id| self.b.cx.binding_key(id))
             .or_else(|| self.pending_names.remove(&it.span.start));
         self.enter_fn(key, &it.params, it.span.start);
+        // A function body is not part of the URL expression around it: strings in a callback
+        // passed to a recognised call (`fetch(u).then(() => …)`, `$.get(u, function () { … })`)
+        // are swept like any others.
+        let outer = std::mem::take(&mut self.suppress);
         walk::walk_function(self, it, flags);
+        self.suppress = outer;
         self.fn_stack.pop();
     }
 
@@ -1331,7 +1336,9 @@ impl<'a> Visit<'a> for CallVisitor<'_, '_> {
         if let Some(k) = &tag {
             self.decl.push(k.clone());
         }
+        let outer = std::mem::take(&mut self.suppress);
         walk::walk_arrow_function_expression(self, it);
+        self.suppress = outer;
         if tag.is_some() {
             self.decl.pop();
         }
@@ -1536,7 +1543,9 @@ fn html_attr_urls(text: &str) -> Vec<(String, Option<String>)> {
                 "href" | "src" | "action" | "formaction" | "poster" | "data-url" | "data-href" | "data-src" | "data-action" | "data-endpoint" => None,
                 _ => continue,
             };
-            if method.is_some() || looks_like_endpoint(v) || relative_rest(v, false) || v.starts_with('/') {
+            // Without a method the attribute value passes the same shape and static-asset
+            // filters as any other string (`<img src="/img/a.png">` is not an endpoint).
+            if method.is_some() || (!is_script_ref(v) && (looks_like_endpoint(v) || relative_rest(v, false))) {
                 out.push((v.clone(), method));
             }
         }

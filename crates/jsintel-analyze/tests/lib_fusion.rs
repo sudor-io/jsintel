@@ -202,14 +202,14 @@ fn prerelease_versions_are_kept_whole() {
 
 #[test]
 fn advisories_only_for_exact_versions() {
+    // A banner alone is a weak identity (v0.2 S4, E30): its advisory is possible, not confirmed.
     let affected = lib(&run("/*! jQuery v3.4.1 */"), "jquery").clone();
-    assert_eq!(affected.advisories.len(), 1);
-    assert!(affected.possible_advisories.is_empty());
-    assert!(
-        lib(&run("/*! jQuery v3.7.1 */"), "jquery")
-            .advisories
-            .is_empty()
-    );
+    assert_eq!(affected.identity_confidence.as_deref(), Some("low"));
+    assert!(affected.advisories.is_empty());
+    assert_eq!(affected.possible_advisories.len(), 1, "{:?}", affected.possible_advisories);
+    assert!(affected.possible_advisories[0].starts_with("if this is jquery 3.4.1 (weak identity): "));
+    let fixed = lib(&run("/*! jQuery v3.7.1 */"), "jquery").clone();
+    assert!(fixed.advisories.is_empty() && fixed.possible_advisories.is_empty());
 }
 
 #[test]

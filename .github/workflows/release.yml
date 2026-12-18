@@ -12,11 +12,11 @@ on:
       tag:
         description: Existing tag to build
         required: true
-        default: v0.1.0-alpha
+        default: v0.2.0
       expected_commit:
         description: Commit the tag must point to (the build stops if it does not)
         required: true
-        default: fa17b1b83c216c2afaf5e3015eb1ae1a106def0f
+        default: ""
       publish:
         description: Publish a GitHub pre-release after all checks pass
         type: boolean
@@ -188,7 +188,7 @@ jobs:
           name="jsintel-${TAG}-${TARGET}"
           mkdir -p "dist/$name"
           cp "target/$TARGET/release/jsintel$ext" "dist/$name/"
-          cp LICENSE.md NOTICE README.md RESPONSIBLE-USE.md CHANGELOG.md "dist/$name/"
+          cp LICENSE.md NOTICE THIRD_PARTY.md README.md RESPONSIBLE-USE.md CHANGELOG.md "dist/$name/"
           {
             echo "JSIntel ${TAG} (${TARGET})"
             echo "Licence: PolyForm Noncommercial 1.0.0 (LICENSE.md). Use only on targets you are authorised to test (RESPONSIBLE-USE.md)."
@@ -333,7 +333,7 @@ jobs:
           $(rows)
           $(skipped_note)
 
-          Each binary listed above was built natively on its platform with Rust $RUST_TOOLCHAIN, passed the full test suite and CLI smoke tests on that platform before packaging. Each archive contains the binary, LICENSE.md, NOTICE, README.md, RESPONSIBLE-USE.md, CHANGELOG.md and USAGE.txt.
+          Each binary listed above was built natively on its platform with Rust $RUST_TOOLCHAIN, passed the full test suite and CLI smoke tests on that platform before packaging. Each archive contains the binary, LICENSE.md, NOTICE, THIRD_PARTY.md, README.md, RESPONSIBLE-USE.md, CHANGELOG.md and USAGE.txt.
 
           - \`SHA256SUMS\`: checksums of every file in this release (\`sha256sum -c SHA256SUMS\`).
           - \`jsintel-$TAG.cdx.json\`: software bill of materials (CycloneDX 1.5, all Rust dependencies).

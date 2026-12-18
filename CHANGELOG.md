@@ -1,6 +1,100 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — release candidate (not yet tagged)
+
+Upgrading from 0.1.0:
+- **jsonl consumers:** every report record now carries `"schema": "jsintel-report/1"` and `"type": "report"`. The
+  output ends with a `"type": "summary"` record, and with `--ai-scan` there are also `"type": "ai_observation"`
+  records. Skip any record whose `type` is not `report`. All 0.1 fields are unchanged.
+- **New formats:** `-f json` and `-f sarif` (schema in `docs/schema/`).
+- **Exit codes:** an AI review that is incomplete or skipped exits 4 (partial). Without `--ai-scan`, nothing changes.
+- **Version database:** this is now an optional release asset (`jsintel-versions-v2.vdb.xz`, with sha256), loaded
+  with `--lib-db` or `JSINTEL_LIB_DB`. The binary works without it.
+- **Notices:** `THIRD_PARTY.md` lists bundled data and Rust crate licences, and is included in every release
+  archive.
+- CI uses `actions/checkout` v7.0.1, pinned by commit.
+
+
+- AI-assisted review (v0.2 S7, experimental, off by default): `--ai-scan PROVIDER:MODEL[:KEY]` with presets for
+  NVIDIA, OpenRouter, Groq, Gemini, Mistral, Cerebras, SambaNova, Hugging Face, DeepSeek, Together, Fireworks,
+  OpenAI, Ollama and llama.cpp, plus `custom` with `JSINTEL_AI_BASE_URL`. The key comes from the provider's variable,
+  `JSINTEL_AI_API_KEY`, `:env:NAME`, or the spec itself (accepted with a warning). Only local inputs are reviewed;
+  `--ai-scan` is refused with URLs. First-party code only (vendor files and identified library code are skipped).
+  Detected secrets and key-like literals are redacted. A consent prompt (or `--ai-yes`) comes first, and
+  `--ai-dry-run` shows the exact requests. Only observations whose quote is found at the reported location are kept.
+  Output: jsonl `type: "ai_observation"` records plus `ai_review` in the summary; `-f json` `ai_review` with `items`;
+  a second SARIF run `jsintel-ai` (level `note`); a text appendix. A failed or cancelled review is reported as
+  `incomplete`, and the run exits 4, without changing any finding. Replies are cached under `~/.cache/jsintel/ai`
+  (`JSINTEL_AI_CACHE=off`). New crate `jsintel-review`. The only new third-party crates come from tokio's `signal` feature
+  (`signal-hook-registry`, `errno`). Schema `jsintel-report/1` gains the `ai_observation` record and the `ai_review` section (additive). See
+  `docs/ai-review.md`.
+- Output formats (v0.2 S6): schema `jsintel-report/1` (JSON Schema 2020-12 in `docs/schema/`). `-f json` (one
+  document: inputs, findings with their file, summary) and `-f sarif` (SARIF 2.1.0: sensitive secrets, confirmed
+  advisories, DOM XSS hints). **Migration (jsonl):** every report record gains `"schema": "jsintel-report/1"` and
+  `"type": "report"` (all 0.1 fields unchanged), and the output ends with one `"type": "summary"` record (status
+  counts, files skipped by extension, partly analysed map sources, finding counts, run-level notes); consumers that
+  read every line as a report should skip records whose `type` is not `report`. Earlier runs are still read back
+  (`--diff`, `.jsonl` inputs). `--diff` with `-f json` prints one `"type": "diff"` document. Text totals name partial,
+  skipped and failed inputs. `docs/secret-rules.md` is generated from the rule table (a test keeps it in sync);
+  `docs/DESIGN.md` rewritten for the shipped architecture; README evaluation section points to the v0.2.0 release
+  evaluation.
+
+- Version fusion evaluation (v0.2 S5): an offline replayer reproduces the engine's conservative and majority
+  decisions on all 6 842 development-benchmark library instances; under a decision rule registered before the
+  calibration results, neither majority, reliability-weighted (weights fitted on development data) nor an
+  identity-gated variant beat `conservative`, which stays the default; no weights file ships. The development
+  evidence dump also records whether npm published each observed version.
+
+- Endpoints and secrets (v0.2 S3): a file's findings no longer depend on which other files are
+  in the run (client routes were matched against string hits run-wide; now per file, as in
+  crawl mode). Strings inside callbacks passed to a recognised request call are swept (they were
+  all suppressed). A `{path: "/x"}` object is a route only inside a router table (router keys,
+  a `routes`-named variable or property, a router call, a list of path objects); otherwise a
+  low-confidence endpoint. API paths under filesystem-like roots (`/sys/…`, `/bin/api/…`,
+  `/dev/…`, `/library/…`) are kept; only filesystem shapes below them (`/dev/null`,
+  `/proc/self`, `/bin/sh`, `/Library/Caches`) are dropped. HTML attribute URLs written in
+  JavaScript pass the same shape and static-asset filters as other strings. Passwords: a symbol
+  is ASCII punctuation other than `_ - : .`; slugs in any case, generated CSS class names and
+  values in translation tables (prose siblings, locale-keyed objects) are not passwords; common
+  reject filters (placeholders, templates) apply; medium only with a login context (a
+  user/login/e-mail key beside it, a sign-in call), else low; 5–7 character values only with
+  that context. Digests, IVs and salts under names that say so (hex of digest lengths incl.
+  56/96, base64 of 16–64 bytes) are not reported. New public-by-design rules: hCaptcha site
+  keys, Azure Application Insights instrumentation keys / connection strings, MSAL client IDs
+  next to a Microsoft authority; reCAPTCHA site-key names unified (`recaptchaKey`,
+  `RECAPTCHA_SITE_KEY`). One finding per value from its strongest occurrence (a documentation
+  example no longer masks a later live assignment); other occurrences in `also_at` (at most
+  20). `--min-confidence` filters secrets too.
+- Libraries (v0.2 S4): learned version names are matched in their exact case (`VERSION` is
+  lodash's, `version` core-js's). A finding with a weak identity (`identity_confidence: low`)
+  takes no version from nearby literals, phrases or learned names (spec: reject weak identity
+  before voting); its banner, own code constant, self-named assignment or database fit still
+  count. A licence banner without any code evidence is `banner-only` (low). Unpublished
+  versions are set aside whenever the release list is known, also without a database fit;
+  pre-releases are never set aside (the lists hold stable releases). A stated version older
+  than every indexed release, or never published, against a clear single-release database fit
+  of 20+ features is a `conflict`. Nesting uses the held library's code span. Confirmed
+  advisories need an exact version and an identity of at least medium confidence; otherwise
+  they are `possible_advisories`, which `--osv`/`--osv-db` now fill for weak identities and
+  for each candidate of an undecided version. Text output prints a weak identity's possible
+  advisories. Development: `JSINTEL_LIB_EVIDENCE_DUMP=<file>` appends every library decision's
+  full evidence (incl. unused observations and the database fit) as JSON lines.
+
+- Input, HTML and output safety (v0.2 S2): HTML documents are analysed by their inline scripts
+  checked one by one (a block that does not parse is left out and reported as
+  `inline-block-skipped` instead of cutting off later blocks; a trailing `//` comment no longer
+  swallows the next block; `<script>` inside markup comments is ignored), while the secret rules
+  read the whole markup again (keys in attributes such as `<script src="…?key=…">` were missed
+  since 0.1); a value matched only by its name in markup (`data-…-token`, verification meta tags)
+  is reported as `unknown`/low, not `sensitive` (server-rendered per-page values). Crawled pages are analysed as one HTML document like saved copies (their inline
+  scripts were blanked when the page URL ended in `.html`). HTML-like comments (`<!--`, `-->` at
+  a line start) are read as comments, in pages and in classic scripts. One redaction pass masks
+  every detected secret value in every report field and format unless `--show-secrets` (keys in
+  script URLs were printed in full). `--save` puts the query before the extension
+  (`a__v_1.2.js`); directory runs read `--save` directories completely (`index.jsonl`, older
+  names) and count skipped files on stderr. UTF-32 input with a BOM is decoded. Original sources
+  from source maps no longer turn a clean run into exit code 4. Tests: per-block HTML,
+  redaction across formats, saved directories, input-order independence, seeded mutation stress.
 
 - Library relations and coverage (2026-12-10, phase 5): `Library.includes` holds the packages
   a detected package includes (dependencies its releases declare, in the declaring release
@@ -105,8 +199,9 @@
     skipped); `--ext LIST` replaces the list.
 - Engine development (2026-12-05):
   - Bundles: axios instances recognised by their member profile when minified; `X.ajax(…)` on
-    any receiver; navigation sinks (`location.assign/replace/href`, `window.open`, router
-    `push`) and route tables reported as client routes, not endpoints. Strings in positions
+    any receiver; navigation calls (router/history `push`/`replace`/`navigate`,
+    AngularJS `$location.path`) and `location.hash = …` and route tables reported as client
+    routes, not endpoints (`location.assign`/`href`/`window.open` are not navigation sinks). Strings in positions
     that are not requests (messages, filesystem paths, file names) are not endpoints.
   - Parameters: nested JSON bodies as dotted leaf paths (`profile.city`); payloads behind a
     condition (`data ? JSON.stringify(data) : undefined`) and through wrappers; `xhr.send(…)`

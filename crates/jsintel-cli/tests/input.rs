@@ -44,7 +44,7 @@ fn jsintel(args: &[&str]) -> Out {
     let reports = if args.contains(&"jsonl") {
         stdout
             .lines()
-            .filter(|l| l.starts_with('{'))
+            .filter(|l| l.starts_with('{') && !l.contains(r#""type":"summary""#))
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
     } else {
