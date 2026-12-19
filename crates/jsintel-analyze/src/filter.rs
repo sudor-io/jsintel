@@ -77,16 +77,45 @@ pub fn looks_like_endpoint(s: &str) -> bool {
 }
 
 /// Server or developer filesystem paths (`/usr/local/bin/node`, `/var/log/syslog`,
-/// `/home/user/projects/app`, `/tmp/out.log`) and framework-internal pages (`/_app`,
-/// `/_error`): not URLs a client requests.
+/// `/home/user/projects/app`, `/tmp/out.log`, `/dev/null`, `/proc/self/maps`) and
+/// framework-internal pages (`/_app`, `/_error`): not URLs a client requests.
+///
+/// Roots that HTTP APIs also use (`/sys/mounts`, `/bin/api/v1`, `/library/books`,
+/// `/applications/{id}`) count as filesystem paths only with a filesystem shape below them:
+/// a kernel or device name, a well-known program, a dot-directory or a macOS bundle layout.
 fn filesystem_path(path: &str) -> bool {
     const ROOTS: &[&str] = &[
-        "/usr/", "/var/log", "/var/lib", "/var/run", "/var/tmp", "/var/cache", "/var/www", "/etc/", "/tmp/", "/opt/", "/bin/",
-        "/sbin/", "/proc/", "/dev/", "/sys/", "/private/var", "/system/library", "/library/", "/applications/", "/users/shared",
-        "/root/",
+        "/usr/", "/var/log", "/var/lib", "/var/run", "/var/tmp", "/var/cache", "/var/www", "/etc/", "/tmp/", "/opt/", "/private/var",
+        "/system/library", "/users/shared",
     ];
     const FILE_EXT: &[&str] = &[".log", ".sock", ".pid", ".conf", ".sh", ".exe", ".dll", ".so", ".dylib", ".plist", ".ini", ".lock", ".bak"];
     if ROOTS.iter().any(|r| path.starts_with(r)) || FILE_EXT.iter().any(|e| path.ends_with(e)) {
+        return true;
+    }
+    let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let second = segs.get(1).copied().unwrap_or("");
+    let shaped = match segs[0] {
+        // Linux device nodes, procfs and sysfs top-level directories
+        "dev" => {
+            matches!(second, "null" | "zero" | "random" | "urandom" | "stdin" | "stdout" | "stderr" | "shm" | "fd" | "pts" | "console" | "ptmx" | "mqueue" | "disk" | "input" | "loop0")
+                || second.starts_with("tty")
+                || second.starts_with("sd")
+                || second.starts_with("nvme")
+        }
+        "proc" => matches!(second, "self" | "cpuinfo" | "meminfo" | "version" | "mounts" | "sys" | "net" | "stat" | "uptime" | "loadavg") || (!second.is_empty() && second.bytes().all(|b| b.is_ascii_digit())),
+        "sys" => matches!(second, "fs" | "class" | "devices" | "kernel" | "block" | "bus" | "module" | "firmware" | "power" | "hypervisor"),
+        // a program path: `/bin/sh`, `/sbin/ip` (one segment, no further path)
+        "bin" | "sbin" => {
+            segs.len() == 2
+                && matches!(second, "sh" | "bash" | "zsh" | "dash" | "ksh" | "csh" | "tcsh" | "fish" | "env" | "node" | "python" | "python3" | "perl" | "ruby" | "ls" | "cat" | "echo" | "true" | "false" | "kill" | "ps" | "rm" | "cp" | "mv" | "mkdir" | "chmod" | "chown" | "grep" | "sed" | "awk" | "tar" | "gzip" | "login" | "su" | "sudo" | "ip" | "ifconfig" | "init" | "mount" | "launchctl")
+        }
+        "root" => second.starts_with('.') || second == "node_modules",
+        // macOS: `/Library/Application Support/…`, `/Applications/Safari.app/…`
+        "library" => matches!(second, "application support" | "application%20support" | "caches" | "preferences" | "logs" | "frameworks" | "launchagents" | "launchdaemons" | "keychains" | "fonts"),
+        "applications" => second.ends_with(".app"),
+        _ => false,
+    };
+    if shaped {
         return true;
     }
     // `/home/<user>/<dir>/…`: a home directory with a typical developer layout below it
@@ -228,6 +257,16 @@ mod tests {
         assert!(relative_rest("Environment/DefaultDirectoryBrowser", false));
         assert!(!relative_rest("Environment/DefaultDirectoryBrowser", true));
         assert!(!relative_rest("text/plain", false));
+    }
+
+    #[test]
+    fn filesystem_roots_need_filesystem_shape() {
+        for fs in ["/dev/null", "/dev/tty1", "/proc/self/maps", "/proc/42/status", "/sys/class/net", "/bin/sh", "/usr/bin/env", "/root/.npmrc", "/root/node_modules/x", "/library/caches/app", "/applications/foo.app/contents", "/etc/passwd", "/_error"] {
+            assert!(!looks_like_endpoint(fs), "{fs}");
+        }
+        for api in ["/sys/mounts", "/sys/policies/acl/{name}", "/bin/api/v1", "/bin/report-export", "/dev/projects/{id}", "/proc/orders", "/root/items", "/library/books/{id}", "/applications/{id}/status"] {
+            assert!(looks_like_endpoint(api), "{api}");
+        }
     }
 
     #[test]

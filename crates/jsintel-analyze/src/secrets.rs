@@ -191,10 +191,27 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             .note("Mapbox public token: public by design; check its URL restrictions"),
         rule("sentry_dsn", Public, High, &["sentry", "ingest"], r"(https://[0-9a-f]{32}@[A-Za-z0-9.\-]+\.(?:ingest\.)?sentry\.io/\d+|https://[0-9a-f]{32}@o\d+\.ingest\.[a-z.]+/\d+)")
             .note("Sentry DSN: public by design (lets clients send events only)"),
-        rule("recaptcha_site_key", Public, High, &["sitekey", "recaptcha", "render="],
-             r#"(?i)(?:site_?key|data-sitekey|render=|grecaptcha\.\w+\(\s*)["'=:\s]*(6L[0-9A-Za-z_\-]{38})"#)
+        // `siteKey`, `RECAPTCHA_SITE_KEY`, `recaptchaKey`, `recaptcha_public_key`: one naming rule.
+        rule("recaptcha_secret_key", Sensitive, High, &["secret"], &assign(r"recaptcha[_-]?secret(?:[_-]?key)?|secret[_-]?key", r"6L[0-9A-Za-z_\-]{38}")),
+        rule("recaptcha_site_key", Public, High, &["sitekey", "site_key", "site-key", "recaptcha", "render="],
+             r#"(?i)(?:recaptcha[_-]?(?:(?:site|public)[_-]?)?key|site[_-]?key|data-sitekey|render=|grecaptcha\.\w+\(\s*)["'=:\s]*(6L[0-9A-Za-z_\-]{38})"#)
             .note("reCAPTCHA site key: public by design"),
-        rule("recaptcha_secret_key", Sensitive, High, &["secret"], &assign(r"recaptcha_?secret|secret_?key", r"6L[0-9A-Za-z_\-]{38}")),
+        // hCaptcha site keys are UUIDs (hCaptcha documentation); a UUID in a site-key slot.
+        rule("hcaptcha_site_key", Public, High, &["sitekey", "site_key", "site-key", "hcaptcha"],
+             r#"(?i)(?:hcaptcha[_-]?(?:site[_-]?)?key|site[_-]?key|data-sitekey)["']?\]?[ \t]*[:=]?[ \t]*["'`]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})["'`]"#)
+            .note("hCaptcha site key: public by design"),
+        // Azure Application Insights: `InstrumentationKey=<uuid>;IngestionEndpoint=…` connection
+        // strings and `instrumentationKey: "<uuid>"` (Microsoft documentation).
+        rule("azure_appinsights_key", Public, High, &["instrumentationkey", "instrumentation_key"],
+             r#"(?i)instrumentation_?key["']?\]?[ \t]*[:=][ \t]*["'`]?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"#)
+            .note("Azure Application Insights instrumentation key / connection string: public by design (lets clients send telemetry only)"),
+        // MSAL: an application (client) ID next to a Microsoft identity platform authority.
+        rule("msal_client_id", Public, Medium, &["login.microsoftonline", "b2clogin"],
+             r#"(?i)client_?id["']?[ \t]*:[ \t]*["'`]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})["'`][^{}]{0,300}?authority["']?[ \t]*:[ \t]*["'`]https://(?:login\.microsoftonline\.com|[a-z0-9-]+\.b2clogin\.com)"#)
+            .note("Microsoft Entra (MSAL) application client ID: a public identifier"),
+        rule("msal_client_id", Public, Medium, &["login.microsoftonline", "b2clogin"],
+             r#"(?i)authority["']?[ \t]*:[ \t]*["'`]https://(?:login\.microsoftonline\.com|[a-z0-9-]+\.b2clogin\.com)[^{}]{0,300}?client_?id["']?[ \t]*:[ \t]*["'`]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})["'`]"#)
+            .note("Microsoft Entra (MSAL) application client ID: a public identifier"),
         rule("google_oauth_client_id", Public, High, &["googleusercontent"], r"\b(\d{6,}-[a-z0-9]{32}\.apps\.googleusercontent\.com)")
             .note("Google OAuth client ID: public by design"),
         rule("algolia_search_key", Public, Medium, &["algolia", "search"],
@@ -226,7 +243,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // licence keys) is deliberately not enough.
         // Passwords: a password-named slot with a password-shaped value (symbols allowed).
         rule("password_literal", Sensitive, Medium, &["password", "passwd", "passphrase", "passcode", "pwd", "pass:", "pass=", "pass\"", "pass'", "pass ", "_pass", "-pass"],
-             r#"(?i)(?:^|[ \t\r\n{,;(\[])["']?([A-Za-z0-9_.$-]*?(?:pass(?:word|wd|phrase|code)?|pwd)(?:[_-]?(?:value|val|str|string))?)["']?\]?[ \t]*[:=][ \t]*["'`]([^\s"'`]{8,128})["'`][ \t\r]*(?:[,;})\]\n]|$)"#)
+             r#"(?i)(?:^|[ \t\r\n{,;(\[])["']?([A-Za-z0-9_.$-]*?(?:pass(?:word|wd|phrase|code)?|pwd)(?:[_-]?(?:value|val|str|string))?)["']?\]?[ \t]*[:=][ \t]*["'`]([^\s"'`]{5,128})["'`][ \t\r]*(?:[,;})\]\n]|$)"#)
             .generic(password_class)
             .no_reject(),
         rule("generic_secret", Sensitive, Low,
@@ -256,6 +273,21 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     .map(|r| if r.generic { Rule { group: 2, ..r } } else { r })
     .collect()
 });
+
+/// The rule table as documentation rows: (kind, class, note), one row per kind in rule order;
+/// generic credential-name rules have no fixed class (`None`). `docs/secret-rules.md` is generated
+/// from this and a test keeps the two in sync.
+pub fn rule_table() -> Vec<(&'static str, Option<SecretClass>, Option<&'static str>)> {
+    let mut out: Vec<(&'static str, Option<SecretClass>, Option<&'static str>)> = Vec::new();
+    for r in RULES.iter() {
+        if out.iter().any(|(k, _, _)| *k == r.kind) {
+            continue;
+        }
+        let class = if r.generic || r.kind == "jwt" { None } else { Some(r.class) };
+        out.push((r.kind, class, r.note));
+    }
+    out
+}
 
 static PREFILTER: LazyLock<(AhoCorasick, Vec<&'static str>)> = LazyLock::new(|| {
     let mut words: Vec<&'static str> = RULES.iter().flat_map(|r| r.keywords.iter().copied()).collect();
@@ -404,11 +436,13 @@ fn password_class(caps: &regex::Captures) -> Option<SecretClass> {
         return None;
     }
     let lower = value.to_ascii_lowercase();
+    // A symbol is ASCII punctuation other than the separators of identifiers, slugs and keys
+    // (`_ - : .`); non-ASCII letters (translations) are not symbols.
     let classes = [
         value.bytes().any(|b| b.is_ascii_lowercase()),
         value.bytes().any(|b| b.is_ascii_uppercase()),
         value.bytes().any(|b| b.is_ascii_digit()),
-        value.bytes().any(|b| !b.is_ascii_alphanumeric()),
+        value.bytes().any(|b| b.is_ascii_punctuation() && !matches!(b, b'_' | b'-' | b':' | b'.')),
     ];
     let n_classes = classes.iter().filter(|c| **c).count();
     // `${PW}`, `{{pw}}`, `%DB_PASSWORD%`, `%s`, `<password>`, `process.env.PW`, paths and URLs
@@ -421,16 +455,89 @@ fn password_class(caps: &regex::Captures) -> Option<SecretClass> {
     let email = value.contains('@') && value.rsplit('@').next().is_some_and(|d| d.contains('.') && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
     // `internal-error`, `auth/wrong-password`, `passwordInput`: slugs and identifiers, and code
     // fragments (`),h?a.createElement(`) are not passwords.
-    let slug = value.split(['-', '_', '.', '/', ':']).all(|w| w.bytes().all(|b| b.is_ascii_lowercase()))
-        || (value.bytes().all(|b| b.is_ascii_alphabetic()) && value.bytes().next().is_some_and(|b| b.is_ascii_lowercase()));
+    // Case does not matter: `Wrong-Password` is as much a slug as `wrong-password`.
+    let slug = value.split(['-', '_', '.', '/', ':']).all(|w| w.bytes().all(|b| b.is_ascii_alphabetic()));
     let code = value.contains('(') && value.contains(')') || value.contains("=>") || value.contains("),") || value.contains("?.");
-    if slug || code {
+    if slug || code || css_class(value) {
         return None;
     }
-    if n_classes < 2 || !(classes[2] || classes[3]) || reference || placeholder || email || repetitive(value) || entropy(value) < 2.5 {
+    // Short values cannot reach a fixed entropy: ask for (nearly) all-distinct characters.
+    let min_entropy = 2.5f64.min((value.chars().count() as f64).log2() - 0.25);
+    if n_classes < 2 || !(classes[2] || classes[3]) || reference || placeholder || email || repetitive(value) || entropy(value) < min_entropy {
         return None;
     }
     Some(Sensitive)
+}
+
+/// Generated CSS class names: CSS modules (`Login_password__3kLmQ`, Vite's `_password_1x2y3_12`)
+/// and CSS-in-JS (`css-1a2b3c`, `sc-AxjAm`, `jss123`, `makeStyles-password-12`).
+fn css_class(v: &str) -> bool {
+    static CSS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:_[A-Za-z][A-Za-z0-9]*_[a-z0-9]{5}(?:_\d+)?|[A-Z][A-Za-z]{1,40}_[a-z][A-Za-z]{1,40}__[A-Za-z0-9_-]{5,8}|(?:css|sc|jss|emotion|tw|makeStyles|styled)-[A-Za-z0-9_-]{3,12}|jss\d+)$").unwrap()
+    });
+    CSS.is_match(v)
+}
+
+/// Up to `reach` bytes of `src` on each side of `start..stop`, cut at character boundaries.
+fn around(src: &str, start: usize, stop: usize, reach: usize) -> (&str, &str) {
+    let mut a = start.saturating_sub(reach);
+    while !src.is_char_boundary(a) {
+        a += 1;
+    }
+    let mut b = (stop + reach).min(src.len());
+    while !src.is_char_boundary(b) {
+        b -= 1;
+    }
+    (&src[a..start], &src[stop..b])
+}
+
+/// The value sits in a translation table: two or more neighbouring string values are prose
+/// (spaces or non-ASCII letters), or the object is keyed by a locale (`en: {`, `"zh-CN": {`).
+/// `password: "Contraseña1"` next to `username: "Usuario"` and `submit: "Iniciar sesión"`.
+fn i18n_container(src: &str, start: usize, stop: usize) -> bool {
+    static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[:=][ \t]*["'`]([^"'`\n]{1,200})["'`]"#).unwrap());
+    static LOCALE_KEY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?:^|[{,\s(])["']?(?:en|de|fr|es|it|pt|nl|ru|ja|zh|ko|ar|pl|tr|sv|da|fi|nb|no|cs|he|hi|uk|el|hu|ro|th|vi|id)(?:[-_][A-Za-z]{2,4})?["']?[ \t]*:[ \t]*\{"#).unwrap()
+    });
+    // within the same object: stop at the nearest `;` or `}` on each side (a locale key such as
+    // `de: {` opens the object the value is in, after the previous locale's `}`)
+    let (before, after) = around(src, start, stop, 300);
+    let before = before.rfind([';', '}']).map_or(before, |i| &before[i + 1..]);
+    let after = after.find([';', '}']).map_or(after, |i| &after[..i]);
+    let prose = |t: &str| t.contains(' ') || t.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
+    let n = QUOTED.captures_iter(before).chain(QUOTED.captures_iter(after)).filter(|c| prose(&c[1])).count();
+    n >= 2 || LOCALE_KEY.is_match(before)
+}
+
+/// Evidence that a password-named value is used to log in: a user/login/e-mail key beside it,
+/// or a sign-in call or auth path close by.
+fn credential_context(src: &str, start: usize, stop: usize) -> bool {
+    static CTX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)(?:^|[\s{,.(\["'])(?:user(?:_?name)?|login|e-?mail|account|uid)["']?\]?[ \t]*[:=]|\b(?:log_?in|sign_?in|authenticate|auth|connect|createConnection|createPool|createTransport)\s*\(|["'`/](?:auth|login|signin|token|session)s?\b"#).unwrap()
+    });
+    // Within the same object or statement: stop at the nearest `;` or `}` on each side.
+    let (before, after) = around(src, start, stop, 200);
+    let before = before.rfind([';', '}']).map_or(before, |i| &before[i + 1..]);
+    let after = after.find([';', '}']).map_or(after, |i| &after[..i]);
+    CTX.is_match(before) || CTX.is_match(after)
+}
+
+/// A digest, hash, IV, salt or nonce under a name that says so: hex of a digest length or
+/// base64 decoding to a digest/IV size. Not a credential.
+fn digest_value(name: &str, value: &str) -> bool {
+    use base64::Engine;
+    let hinted = name_words(name).iter().any(|w| {
+        matches!(w.as_str(), "digest" | "hash" | "hashes" | "integrity" | "iv" | "salt" | "nonce" | "checksum" | "fingerprint" | "sha" | "sha1" | "sha256" | "sha512" | "md5" | "hmac")
+    });
+    if !hinted {
+        return false;
+    }
+    let hex = value.bytes().all(|b| b.is_ascii_hexdigit()) && matches!(value.len(), 32 | 40 | 56 | 64 | 96 | 128);
+    let b64 = [&base64::engine::general_purpose::STANDARD, &base64::engine::general_purpose::URL_SAFE]
+        .iter()
+        .chain([&base64::engine::general_purpose::STANDARD_NO_PAD, &base64::engine::general_purpose::URL_SAFE_NO_PAD].iter())
+        .any(|e| e.decode(value).is_ok_and(|d| matches!(d.len(), 16 | 20 | 28 | 32 | 48 | 64)));
+    hex || b64
 }
 
 /// Words that say "this is a credential" or locate it in code, but name no provider.
@@ -458,16 +565,32 @@ fn is_uuid(v: &str) -> bool {
 }
 
 fn is_bare_hash(v: &str) -> bool {
-    matches!(v.len(), 32 | 40 | 64 | 128) && v.bytes().all(|c| c.is_ascii_hexdigit())
+    matches!(v.len(), 32 | 40 | 56 | 64 | 96 | 128) && v.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Reject filters for the generic rules: values that are evidently not credentials.
+/// Reject filters for the generic identifier-like rules: values that are evidently not
+/// credentials.
 fn rejected(v: &str) -> bool {
-    let lower = v.to_ascii_lowercase();
     // paths, URLs, names without digits (`access_graph_authorized_key`)
     if v.starts_with('/') || v.contains("://") || !v.bytes().any(|b| b.is_ascii_digit()) {
         return true;
     }
+    if rejected_common(v) {
+        return true;
+    }
+    let body = crate::randomness::strip_prefix(v);
+    let lower_body = body.to_ascii_lowercase();
+    if WORDS.iter().any(|w| lower_body.contains(w)) {
+        return true;
+    }
+    // mostly words (`com.amazonaws.s3`, `Invalid_character_1127`): a name or an identifier
+    crate::randomness::wordiness(body) >= 0.5
+}
+
+/// Reject filters for every generic rule, passwords included: templates, placeholders, SRI
+/// hashes, generated CSS class names, repetitive runs.
+fn rejected_common(v: &str) -> bool {
+    let lower = v.to_ascii_lowercase();
     // template placeholders and placeholder words
     if ["${", "{{", "%s", "<", ">"].iter().any(|t| v.contains(t)) {
         return true;
@@ -489,16 +612,7 @@ fn rejected(v: &str) -> bool {
             return true;
         }
     }
-    let body = crate::randomness::strip_prefix(v);
-    let lower_body = body.to_ascii_lowercase();
-    if WORDS.iter().any(|w| lower_body.contains(w)) {
-        return true;
-    }
-    // mostly words (`com.amazonaws.s3`, `Invalid_character_1127`): a name or an identifier
-    if crate::randomness::wordiness(body) >= 0.5 {
-        return true;
-    }
-    repetitive(v)
+    css_class(v) || repetitive(v)
 }
 
 /// Ordinary words that random keys do not contain (written for JSIntel; 5+ letters so that
@@ -724,15 +838,14 @@ struct Hit {
 /// `doc_comments` are spans of documentation comments (`@example`, "e.g."): credentials there
 /// are reported as examples.
 pub fn find_all(src: &str, lines: &LineIndex, show: bool, candidates: &[Candidate], doc_comments: &[(u32, u32)]) -> Vec<Secret> {
-    let mut best: std::collections::HashMap<String, (Hit, u32, String)> = std::collections::HashMap::new();
-    let mut local: HashSet<String> = HashSet::new();
+    let in_doc = |at: u32| doc_comments.iter().any(|&(s, e)| at >= s && at < e);
+    // Every occurrence: (hit, reported offset, name, example context, layer: 0 raw text, 1 tree).
+    let mut occ: Vec<Occurrence> = Vec::new();
     for h in scan(src) {
         let at = h.start as u32;
-        if example_host(h.kind, src, h.start) {
-            local.insert(h.value.clone());
-        }
+        let example = example_host(h.kind, src, h.start) || in_doc(at);
         let name = near_name(src, h.start);
-        keep(&mut best, h, at, name);
+        occ.push((h, at, name, example, 0));
     }
     if !candidates.is_empty() {
         // Virtual text: one candidate per line. A PEM block keeps its line breaks as `\n`.
@@ -755,48 +868,72 @@ pub fn find_all(src: &str, lines: &LineIndex, show: bool, candidates: &[Candidat
                 Err(k) => k.saturating_sub(1),
             };
             let c = &candidates[starts[i].1];
-            keep(&mut best, h, c.at, c.name.clone());
+            let example = example_host(h.kind, &text, h.start) || in_doc(c.at);
+            occ.push((h, c.at, c.name.clone(), example, 1));
         }
     }
-    let mut out: Vec<Secret> = best
-        .into_values()
-        .map(|(h, at, name)| {
-            let in_doc = doc_comments.iter().any(|&(s, e)| at >= s && at < e) || local.contains(&h.value);
-            let (class, mut note) = if (h.class == Sensitive || h.class == Unknown) && (documentation_example(&h.value) || in_doc) {
-                let why = if in_doc { "in a documentation comment" } else { "a value published in the provider's documentation" };
-                (Example, Some(format!("documentation example ({why}): valid format, not a live credential")))
-            } else {
-                (h.class, h.note)
-            };
-            let (confidence, why) = weigh(h.confidence, &name);
-            if let Some(w) = why {
-                note = Some(match note {
-                    Some(n) => format!("{n}; {w}"),
-                    None => w,
-                });
+    // One finding per distinct value. The strongest occurrence speaks for it: the more specific
+    // rule, then a live assignment over a documentation example, then the raw text, then the
+    // earliest. The other places it occurs are kept as `also_at`.
+    let mut groups: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, o) in occ.iter().enumerate() {
+        groups.entry(o.0.value.clone()).or_default().push(i);
+    }
+    let mut taken: Vec<Option<Occurrence>> = occ.into_iter().map(Some).collect();
+    let mut out: Vec<Secret> = Vec::new();
+    for idx in groups.into_values() {
+        let best = *idx
+            .iter()
+            .min_by_key(|&&i| {
+                let o = taken[i].as_ref().expect("each occurrence is in one group");
+                (o.0.rank, o.3, o.4, o.1)
+            })
+            .expect("groups are not empty");
+        let mut others: Vec<u32> = idx.iter().filter(|&&i| i != best).map(|&i| taken[i].as_ref().map_or(0, |o| o.1)).collect();
+        let (h, at, name, example, _) = taken[best].take().expect("best occurrence");
+        // The raw text and the syntax tree see one occurrence a quote apart: one place.
+        others.sort_unstable();
+        let mut places: Vec<u32> = Vec::new();
+        for o in others {
+            if o.abs_diff(at) > 2 && places.last().is_none_or(|&p| o.abs_diff(p) > 2) {
+                places.push(o);
             }
-            Secret {
-                kind: h.kind.to_string(),
-                value: if show { h.value.clone() } else { redact(&h.value) },
-                location: lines.locate(at),
-                note,
-                class,
-                confidence,
-            }
-        })
-        .collect();
+        }
+        let mut others = places;
+        others.truncate(MAX_ALSO_AT);
+        let (class, mut note) = if (h.class == Sensitive || h.class == Unknown) && (documentation_example(&h.value) || example) {
+            let why = if example { "in a documentation comment or example" } else { "a value published in the provider's documentation" };
+            (Example, Some(format!("documentation example ({why}): valid format, not a live credential")))
+        } else {
+            (h.class, h.note)
+        };
+        let (confidence, why) = weigh(h.confidence, &name);
+        if let Some(w) = why {
+            note = Some(match note {
+                Some(n) => format!("{n}; {w}"),
+                None => w,
+            });
+        }
+        out.push(Secret {
+            kind: h.kind.to_string(),
+            value: if show { h.value.clone() } else { redact(&h.value) },
+            location: lines.locate(at),
+            also_at: others.into_iter().map(|o| lines.locate(o)).collect(),
+            note,
+            class,
+            confidence,
+        });
+    }
     out.sort_by(|a, b| (a.location.line, a.location.column, &a.kind).cmp(&(b.location.line, b.location.column, &b.kind)));
     out
 }
 
-fn keep(best: &mut std::collections::HashMap<String, (Hit, u32, String)>, h: Hit, at: u32, name: String) {
-    match best.get(&h.value) {
-        Some((old, _, _)) if old.rank <= h.rank => {}
-        _ => {
-            best.insert(h.value.clone(), (h, at, name));
-        }
-    }
-}
+/// One place a value was found: hit, reported offset, name, example context, layer (0 raw
+/// text, 1 syntax tree).
+type Occurrence = (Hit, u32, String, bool, u8);
+
+/// At most this many further locations per secret (a key set in hundreds of helpers).
+const MAX_ALSO_AT: usize = 20;
 
 /// The name a value is written under on its line: the last identifier or quoted key before the
 /// value (`const TEST_SECRET = "…"` → `TEST_SECRET`, `setRequestHeader("X-Api-Key", "…"` →
@@ -867,10 +1004,9 @@ fn scan(src: &str) -> Vec<Hit> {
         hits[m.pattern().as_usize()].push(m.start());
     }
     let mut out = Vec::new();
-    // Earlier (more specific) rules claim a value's position first.
+    // Earlier (more specific) rules claim a value's position first. Repeated values are all
+    // kept here; `find_all` reports one finding per value, from its strongest occurrence.
     let mut claimed: Vec<(usize, usize)> = Vec::new();
-    // One finding per distinct value per file (a key set in 25 request helpers is one key).
-    let mut values: HashSet<&str> = HashSet::new();
     for (rank, rule) in RULES.iter().enumerate() {
         let mut positions: Vec<usize> = rule
             .keywords
@@ -892,7 +1028,7 @@ fn scan(src: &str) -> Vec<Hit> {
                 if rule.random && !crate::randomness::random_like(value) {
                     continue;
                 }
-                if rule.generic && rule.reject && rejected(value) {
+                if rule.generic && if rule.reject { rejected(value) } else { rejected_common(value) } {
                     continue;
                 }
                 // Documentation placeholders in a provider's format (`ghp_xxxx…xxxx`,
@@ -903,8 +1039,24 @@ fn scan(src: &str) -> Vec<Hit> {
                 if rule.check.is_some_and(|f| !f(value)) {
                     continue;
                 }
-                if claimed.iter().any(|&(s, e)| start < e && s < stop) || values.contains(value) {
+                if claimed.iter().any(|&(s, e)| start < e && s < stop) {
                     continue;
+                }
+                let name = caps.get(1).map_or("", |m| m.as_str());
+                if rule.generic && matches!(rule.kind, "generic_secret" | "high_entropy_string" | "url_secret_param") && digest_value(name, value) {
+                    continue;
+                }
+                // Passwords: never in a translation table; a login context (user key, sign-in
+                // call) is what makes one medium, and is required for a 5-7 character value.
+                let mut login = false;
+                if rule.kind == "password_literal" {
+                    if i18n_container(src, start, stop) {
+                        continue;
+                    }
+                    login = credential_context(src, start, stop);
+                    if value.chars().count() < 8 && !login {
+                        continue;
+                    }
                 }
                 let (class, note) = match (rule.kind, rule.classify) {
                     ("jwt", _) => jwt_info(value),
@@ -915,10 +1067,14 @@ fn scan(src: &str) -> Vec<Hit> {
                     _ => (rule.class, rule.note.map(str::to_string)),
                 };
                 claimed.push((start, stop));
-                values.insert(value);
                 // Name-derived findings: a secret/password/private/qualified-token name (class
                 // sensitive) and a random value are two independent pieces of evidence.
-                let confidence = if rule.kind == "generic_secret" && class == Sensitive { Medium } else { rule.confidence };
+                let confidence = match rule.kind {
+                    "generic_secret" if class == Sensitive => Medium,
+                    "password_literal" if login && value.chars().count() >= 8 => Medium,
+                    "password_literal" => Low,
+                    _ => rule.confidence,
+                };
                 out.push(Hit { rank, start, value: value.to_string(), kind: rule.kind, class, note, confidence });
             }
         }

@@ -112,7 +112,10 @@ async fn crawls_the_whole_fixture_site() {
     assert!(reports.iter().any(|r| r.dom_flows.iter().any(|f| f.sink == "innerHTML" && f.source == "postMessage data")));
     let jq = reports.iter().flat_map(|r| &r.libraries).find(|l| l.name == "jquery").expect("jquery detected");
     assert_eq!(jq.version, "3.4.1");
-    assert!(jq.advisories.iter().any(|a| a.contains("CVE-2020-11022")));
+    // the fixture's jQuery is a banner without its code: a weak identity, so its advisories are
+    // possible, not confirmed (v0.2 S4, E30)
+    assert!(jq.advisories.is_empty(), "{:?}", jq.advisories);
+    assert!(jq.possible_advisories.iter().any(|a| a.contains("CVE-2020-11022")), "{:?}", jq.possible_advisories);
 
     let routes: Vec<&String> = reports.iter().flat_map(|r| &r.routes).collect();
     for want in ["/admin/users", "/account/settings", "/partners/portal"] {
@@ -255,8 +258,10 @@ async fn crawl_with_osv_replaces_builtin_advisories() {
     assert_eq!(stats.osv_lookups, 1, "{stats:?}");
     let jq = reports.iter().flat_map(|r| &r.libraries).find(|l| l.name == "jquery").unwrap();
     assert_eq!(jq.advisories_from, "osv.dev");
-    assert_eq!(jq.advisories.len(), 2);
-    assert!(jq.advisories[1].starts_with("GHSA-jpcq-cgw6-v4j6 (CVE-2020-11023)"));
+    // weak identity (banner only): OSV's answer replaces the built-in one as possible advisories
+    assert!(jq.advisories.is_empty());
+    assert_eq!(jq.possible_advisories.len(), 2, "{:?}", jq.possible_advisories);
+    assert!(jq.possible_advisories[1].starts_with("if this is jquery 3.4.1 (weak identity): GHSA-jpcq-cgw6-v4j6 (CVE-2020-11023)"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -269,7 +274,7 @@ async fn osv_failure_keeps_builtin_advisories() {
     assert!(stats.errors.iter().any(|e| e.starts_with("OSV lookup failed")), "{stats:?}");
     let jq = reports.iter().flat_map(|r| &r.libraries).find(|l| l.name == "jquery").unwrap();
     assert_eq!(jq.advisories_from, "built-in");
-    assert!(!jq.advisories.is_empty());
+    assert!(!jq.possible_advisories.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

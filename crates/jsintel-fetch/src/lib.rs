@@ -512,9 +512,19 @@ fn save_path(dir: &Path, url: &Url, kind: Kind) -> PathBuf {
     } else if segs.is_empty() || url.path().ends_with('/') {
         p.push("index");
     }
+    // The query goes before the extension (`a.js?v=1.2` → `a__v_1.2.js`), so a saved file keeps
+    // the extension that tells a later directory run what it is.
     if let Some(q) = url.query() {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        p.set_file_name(format!("{name}__{}", clean(q)));
+        let named = match name.rsplit_once('.') {
+            Some((stem, ext))
+                if !stem.is_empty() && !ext.is_empty() && ext.len() <= 5 && ext.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+            {
+                format!("{stem}__{}.{ext}", clean(q))
+            }
+            _ => format!("{name}__{}", clean(q)),
+        };
+        p.set_file_name(named);
     }
     p
 }
@@ -548,10 +558,6 @@ fn save(
 
 /// Analyse on a blocking thread: parsing is CPU-bound and recursion-heavy (the runtime
 /// gives blocking threads a large stack, see the CLI).
-async fn analyze_blocking(file: String, src: String, opts: Options) -> Analysed {
-    analyze_blocking_with(file, src, jsintel_analyze::InputMeta::default(), opts).await
-}
-
 async fn analyze_blocking_with(file: String, src: String, meta: jsintel_analyze::InputMeta, opts: Options) -> Analysed {
     tokio::task::spawn_blocking(move || {
         let a = jsintel_analyze::analyze_decoded(&file, &src, meta, &opts, &ModuleTable::default());
@@ -597,12 +603,14 @@ async fn process(
                     });
                 }
             }
-            for (i, code) in hs.inline.into_iter().enumerate() {
-                let mut a = analyze_blocking(format!("{}#inline-{}", f.url, i + 1), code, opts.clone()).await;
-                a.report.discovered_from = Some(f.url.to_string());
-                follow_scripts(&a.report, &base, public_paths, out);
-                out.reports.push(a);
-            }
+            // The page is analysed as one HTML document, as a saved copy would be: its inline
+            // scripts (each checked on its own) give the syntax tree, the whole markup goes to the
+            // secret rules (attributes, data blocks). Pages without inline code still get the
+            // secret pass.
+            let mut a = analyze_blocking_with(f.url.to_string(), f.body.clone(), f.meta.clone(), opts.clone()).await;
+            a.report.discovered_from = from;
+            follow_scripts(&a.report, &base, public_paths, out);
+            out.reports.push(a);
         }
         Kind::Script => {
             let mut a = analyze_blocking_with(f.url.to_string(), f.body.clone(), f.meta.clone(), opts.clone()).await;
@@ -743,7 +751,14 @@ mod tests {
         let d = Path::new("/out");
         let p = |u: &str, k| save_path(d, &Url::parse(u).unwrap(), k);
         assert_eq!(p("https://app.example.com/", Kind::Page), Path::new("/out/app.example.com/index.html"));
-        assert_eq!(p("https://app.example.com/assets/a.js?v=1", Kind::Script), Path::new("/out/app.example.com/assets/a.js__v_1"));
+        // The query goes before the extension, so directory mode still recognises the file.
+        assert_eq!(p("https://app.example.com/assets/a.js?v=1", Kind::Script), Path::new("/out/app.example.com/assets/a__v_1.js"));
+        assert_eq!(
+            p("https://app.example.com/j/jquery-3.6.2.min.js?ver=1.2", Kind::Script),
+            Path::new("/out/app.example.com/j/jquery-3.6.2.min__ver_1.2.js")
+        );
+        assert_eq!(p("https://app.example.com/b?node=17", Kind::Page), Path::new("/out/app.example.com/b/index__node_17.html"));
+        assert_eq!(p("https://app.example.com/api/data?x=1", Kind::Script), Path::new("/out/app.example.com/api/data__x_1"));
         // Pages are directories, so both /o/r and /o/r/issues can be saved.
         assert_eq!(p("https://github.com/o/r", Kind::Page), Path::new("/out/github.com/o/r/index.html"));
         assert_eq!(p("https://github.com/o/r/issues", Kind::Page), Path::new("/out/github.com/o/r/issues/index.html"));

@@ -39,6 +39,16 @@ pub struct StructureVisitor {
     next_manifest: bool,
     /// Paths of the enclosing JSX `<Route>` elements (nested routes are relative to them).
     jsx_routes: Vec<String>,
+    /// Nesting depth of router-table values (`const routes = […]`, `routes: […]`,
+    /// `createBrowserRouter([…])`, `RouterModule.forRoot([…])`): a router signal of its own.
+    route_table: u32,
+}
+
+/// `routes`, `appRoutes`, `ROUTES`, `appRoutesAlt`, `routerConfig`, `routing`: names of a router
+/// table (renaming a variable does not change what it holds, so any part of the name counts).
+fn route_table_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.contains("routes") || l.contains("routing") || l == "router" || l.contains("routerconfig") || l.contains("routeconfig")
 }
 
 impl StructureVisitor {
@@ -48,6 +58,7 @@ impl StructureVisitor {
             done_routes: HashSet::new(),
             next_manifest: src.contains("__BUILD_MANIFEST") || src.contains("__SSG_MANIFEST"),
             jsx_routes: Vec::new(),
+            route_table: 0,
         }
     }
 
@@ -188,6 +199,7 @@ fn eval(e: &Expression, param: &str, key: &str, depth: u8) -> Option<String> {
 const ROUTE_KEYS: &[&str] = &[
     "component", "element", "children", "loadChildren", "loadComponent", "redirectTo",
     "Component", "lazy", "canActivate", "meta", "pathMatch", "index", "errorElement",
+    "redirect", "beforeEnter", "alias", "loader", "caseSensitive", "components",
 ];
 
 fn route_join(prefix: &str, path: &str) -> String {
@@ -218,7 +230,10 @@ impl StructureVisitor {
         // Wildcard routes (`/goto/*`) are real; a bare catch-all (`/*`, `**`) says nothing.
         let rest = full.trim_start_matches('/');
         let catch_all = !rest.is_empty() && rest.chars().all(|c| c == '*');
-        if path.is_some() && !catch_all && !full.contains([' ', '"', '\'']) && is_route(&full) {
+        // A top-level `{path: "/x"}` with no router key is only a string: a request option, a menu
+        // or a file record as often as a route. It stays a (low-confidence) string endpoint.
+        let routed = is_route_obj || depth > 0 || self.route_table > 0;
+        if routed && path.is_some() && !catch_all && !full.contains([' ', '"', '\'']) && is_route(&full) {
             self.out.routes.insert(full.clone());
         }
         if let Some((_, children)) = entries.iter().find(|(k, _)| k == "children") {
@@ -315,16 +330,21 @@ impl<'a> Visit<'a> for StructureVisitor {
         self.jsx_routes.pop();
     }
 
+    // A router table's lazy loaders and guards are not part of the table.
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         if let Some(body) = &it.body {
             self.try_chunk_fn(&it.params, body, false);
         }
+        let outer = std::mem::take(&mut self.route_table);
         walk::walk_function(self, it, flags);
+        self.route_table = outer;
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         self.try_chunk_fn(&it.params, &it.body, it.expression);
+        let outer = std::mem::take(&mut self.route_table);
         walk::walk_arrow_function_expression(self, it);
+        self.route_table = outer;
     }
 
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
@@ -351,15 +371,57 @@ impl<'a> Visit<'a> for StructureVisitor {
     }
 
     fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+        let mut table = false;
         if !it.computed {
             if let Some(key) = it.key.static_name() {
                 // Next.js build manifest: { "/admin/[id]": [chunks…], sortedPages: [...] }
                 if self.next_manifest && is_route(&key) && !key.starts_with("/_") {
                     self.out.routes.insert(key.to_string());
                 }
+                table = route_table_name(&key) && matches!(unwrap(&it.value), Expression::ArrayExpression(_));
             }
         }
+        self.route_table += table as u32;
         walk::walk_object_property(self, it);
+        self.route_table -= table as u32;
+    }
+
+    // `[{path: "/admin/users"}, {path: "/admin/audit"}]`: a list of path objects is a table.
+    fn visit_array_expression(&mut self, it: &oxc_ast::ast::ArrayExpression<'a>) {
+        let mut n = 0;
+        let table = it.elements.len() >= 2
+            && it.elements.iter().all(|el| {
+                let Some(Expression::ObjectExpression(o)) = el.as_expression().map(unwrap) else { return false };
+                let rooted = object_entries(o).iter().any(|(k, v)| k == "path" && const_string(v).is_some_and(|p| p.starts_with('/')));
+                n += rooted as usize;
+                rooted
+            })
+            && n >= 2;
+        self.route_table += table as u32;
+        walk::walk_array_expression(self, it);
+        self.route_table -= table as u32;
+    }
+
+    fn visit_variable_declarator(&mut self, it: &oxc_ast::ast::VariableDeclarator<'a>) {
+        let table = it.id.get_identifier_name().is_some_and(|n| route_table_name(&n))
+            && it.init.as_ref().is_some_and(|e| matches!(unwrap(e), Expression::ArrayExpression(_)));
+        self.route_table += table as u32;
+        walk::walk_variable_declarator(self, it);
+        self.route_table -= table as u32;
+    }
+
+    fn visit_call_expression(&mut self, it: &oxc_ast::ast::CallExpression<'a>) {
+        let callee = match unwrap(&it.callee) {
+            Expression::Identifier(id) => Some(id.name.as_str()),
+            Expression::StaticMemberExpression(m) => Some(m.property.name.as_str()),
+            _ => None,
+        };
+        let table = callee.is_some_and(|c| {
+            matches!(c, "createBrowserRouter" | "createHashRouter" | "createMemoryRouter" | "useRoutes" | "forRoot" | "forChild" | "provideRouter")
+        });
+        self.route_table += table as u32;
+        walk::walk_call_expression(self, it);
+        self.route_table -= table as u32;
     }
 
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {

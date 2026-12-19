@@ -215,7 +215,8 @@ struct Db {
     /// function anchor hash → library index; library index → its number of function anchors
     fn_anchor: HashMap<u64, usize>,
     fn_count: Vec<usize>,
-    /// every learned version name, lower case (`version`, `reconcilerversion`, …)
+    /// every learned version name, exact case (`version`, `VERSION`, `reconcilerVersion`, …):
+    /// `VERSION` is lodash's, `version` core-js's, and a case-fold mixed them up
     version_names: std::collections::HashSet<String>,
     /// library name → index
     by_name: HashMap<String, usize>,
@@ -304,7 +305,7 @@ static DB: LazyLock<Db> = LazyLock::new(|| {
     }
     step("tables");
     let by_name = names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
-    let version_names = fps.iter().flat_map(|fp| fp.version_keys.iter().map(|k| k.to_ascii_lowercase())).collect();
+    let version_names = fps.iter().flat_map(|fp| fp.version_keys.iter().cloned()).collect();
     let mut fn_anchor = HashMap::new();
     let fn_count = fps
         .iter()
@@ -695,7 +696,7 @@ impl ConstVisitor<'_, '_> {
 impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
     fn visit_assignment_expression(&mut self, it: &oxc_ast::ast::AssignmentExpression<'a>) {
         if let oxc_ast::ast::AssignmentTarget::StaticMemberExpression(m) = &it.left {
-            if DB.version_names.contains(&m.property.name.to_ascii_lowercase()) {
+            if DB.version_names.contains(m.property.name.as_str()) {
                 if let Some(v) = self.through_variable(unwrap(&it.right)) {
                     let obj = match &m.object {
                         Expression::Identifier(i) => Some(i.name.to_string()),
@@ -730,7 +731,7 @@ impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
         for p in &it.properties {
             if let ObjectPropertyKind::ObjectProperty(p) = p {
                 if let (false, Some(k)) = (p.computed, p.key.static_name()) {
-                    if DB.version_names.contains(&k.to_ascii_lowercase()) {
+                    if DB.version_names.contains(k.as_ref() as &str) {
                         if let Some(v) = self.through_variable(unwrap(&p.value)) {
                             self.resolved.push((k.to_string(), v, p.span.start as usize, None));
                         }
@@ -765,6 +766,10 @@ impl<'a: 's, 's> Visit<'a> for EscapedLiterals<'s> {
     }
 }
 
+/// Label tail of a version set on an object named after the library (`Sortable.version = …`):
+/// evidence that names the library itself.
+const SELF_NAMED: &str = "set on the library's object";
+
 /// Version observations and identity of one library in one file.
 #[derive(Default, Clone)]
 struct Entry {
@@ -779,9 +784,15 @@ struct Entry {
     /// how many matched; releases with too few features to judge (under a quarter of the
     /// package's richest release).
     db_fit: Option<DbFit>,
+    /// Every stable release npm published for it, from the version database (empty: unknown);
+    /// known whether or not its code fits any release.
+    published: std::collections::HashSet<String>,
     /// Where its identity evidence is (anchors, function anchors, banners): its extent in the
     /// file, for deciding which library's code it is part of.
     positions: Vec<usize>,
+    /// The core of its string anchors (stray anchors left out): where its code is, for deciding
+    /// whether it sits inside another library's code.
+    code_span: Option<(usize, usize)>,
     /// Remarks for the evidence text.
     notes: Vec<String>,
     /// What identified it (`fingerprint`, `function-fingerprint`, `version-db`,
@@ -801,8 +812,6 @@ struct DbFit {
     matched: usize,
     /// releases with too few recorded features to judge (under a quarter of the richest)
     thin: std::collections::HashSet<String>,
-    /// every published stable release (empty: unknown)
-    all: std::collections::HashSet<String>,
 }
 
 impl DbFit {
@@ -823,13 +832,15 @@ impl DbFit {
             .min()
     }
 
-    /// Whether npm has `v` as a stable release of the package (None: the list is unknown).
-    fn published(&self, v: &str) -> Option<bool> {
-        (!self.all.is_empty()).then(|| self.all.contains(v))
-    }
 }
 
 impl Entry {
+    /// Whether npm has `v` as a release of the package. None when the list is unknown, and for
+    /// a pre-release (`2.0.0-rc.1`): the list holds stable releases only.
+    fn published(&self, v: &str) -> Option<bool> {
+        (!self.published.is_empty() && !v.contains('-')).then(|| self.published.contains(v))
+    }
+
     fn add(&mut self, detector: Detector, version: String, at: Option<usize>, fallback: &str, attribution: Attribution, label: String) {
         let span = at.map(|a| (a as u32, (a + version.len()) as u32));
         let provenance = at.map_or_else(|| fallback.to_string(), |a| format!("@{a}"));
@@ -1116,8 +1127,14 @@ pub fn find(
         let self_named = |o: &Option<String>| o.as_deref().is_some_and(|o| o.len() >= 3 && name_norm(o) == lib_norm);
         let by_key = candidates
             .iter()
-            // names differ in case across a library's history (axios 0.x `version`, 1.x `VERSION`)
-            .filter(|(k, _, p, o)| fp.version_keys.iter().any(|vk| vk.eq_ignore_ascii_case(k)) && (close(*p) || self_named(o)))
+            // exact case near its code; a name that differs only in case (axios 0.x `version`,
+            // 1.x `VERSION`) only inside its own code core, where another library's constant
+            // (core-js `version` next to lodash's `VERSION`) cannot be
+            .filter(|(k, _, p, o)| {
+                let exact = fp.version_keys.iter().any(|vk| vk == k);
+                let folded = fp.version_keys.iter().any(|vk| vk.eq_ignore_ascii_case(k)) && inside(lib, *p) && !foreign(lib, *p);
+                (exact && (close(*p) || self_named(o))) || folded
+            })
             // a name that says "version" before other learned names (`zrender: "5.4.4"` in an
             // ECharts build is a dependency's version)
             .min_by_key(|(k, _, p, o)| (!self_named(o), !k.to_ascii_lowercase().contains("version"), rank(*p)))
@@ -1128,6 +1145,7 @@ pub fn find(
         let nearest = literals.iter().filter(|(_, p)| fp.version_nearest && close(*p)).min_by_key(|(_, p)| rank(*p));
         let e = entries.entry(name.clone()).or_default();
         e.positions.extend(positions.iter().copied());
+        e.code_span = span_of(lib).or(e.code_span);
         e.identity = Some(if by_functions.contains(&lib) {
             e.basis.insert("function-fingerprint");
             format!("function fingerprints ({n} of {})", db.fn_count[lib])
@@ -1179,7 +1197,7 @@ pub fn find(
             e.applicable.insert(Detector::VersionAssignment);
             let versions: BTreeSet<&str> = own.iter().map(|(_, v, _, _)| v.as_str()).collect();
             if let ([(k, v, at, _), ..], 1) = (own.as_slice(), versions.len()) {
-                e.add(Detector::VersionAssignment, v.clone(), Some(*at), "", Attribution::Probable, format!("version constant `{k}` set on the library's object"));
+                e.add(Detector::VersionAssignment, v.clone(), Some(*at), "", Attribution::Probable, format!("version constant `{k}` {SELF_NAMED}"));
             }
         }
     }
@@ -1420,7 +1438,10 @@ fn holds(entries: &BTreeMap<String, Entry>, y: &String, x: &String) -> bool {
     let popularity = |n: &String| db.by_name.get(n).map_or(u32::MAX, |&i| if db.fps[i].source == "curated" { 0 } else { db.fps[i].rank.unwrap_or(u32::MAX - 1) });
     let includes = |n: &str| REL.includes.get(n);
     let carries = |n: &str| REL.carries.get(n);
-    let (ex, ey) = (extent(&entries[x]), extent(&entries[y]));
+    // the held one by where its code is (an anchor that also occurs past its code, lodash-es
+    // strings after its last function, must not stretch it out of its holder); the holder by
+    // all its evidence
+    let (ex, ey) = (entries[x].code_span.or_else(|| extent(&entries[x])), extent(&entries[y]));
     let inside = matches!((ex, ey), (Some((a, b)), Some((ya, yb))) if ya <= a && b <= yb);
     // within its code give or take a tenth of it (at least 4 kB): a component's banner before
     // the includer's first anchor, a plugin after its last
@@ -1561,6 +1582,7 @@ fn version_db_observations(feats: &crate::fnfp::Features, vdb: &crate::vdb::Vers
         let Some(shard) = vdb.shard(&name) else { continue };
         if let Some(e) = entries.get_mut(&name) {
             e.applicable.insert(Detector::ReleaseDb);
+            e.published = shard.all.iter().cloned().collect();
         }
         let lib = db.names.iter().position(|n| *n == name).unwrap_or(usize::MAX);
         let own = spans.iter().find(|s| s.0 == lib).map(|&(_, a, b)| (a, b));
@@ -1601,7 +1623,6 @@ fn version_db_observations(feats: &crate::fnfp::Features, vdb: &crate::vdb::Vers
             best: fit.foreign,
             matched: fit.matched,
             thin,
-            all: shard.all.iter().cloned().collect(),
         });
         if e.identity.is_none() && fit.matched >= 4 * crate::vdb::MIN_MATCHED {
             // code that fits the package's releases confirms a name a banner gave
@@ -1684,7 +1705,9 @@ fn split_instances(e: Entry) -> Vec<Entry> {
             applicable: e.applicable.clone(),
             unverified_name: e.unverified_name,
             db_fit: None,
+            published: e.published.clone(),
             positions: e.positions.clone(),
+            code_span: e.code_span,
             notes: e.notes.clone(),
             basis: e.basis.clone(),
             anchor_hits: e.anchor_hits,
@@ -1749,28 +1772,103 @@ fn identity_confidence(basis: &BTreeSet<&'static str>, anchors: usize) -> &'stat
     }
 }
 
+/// `JSINTEL_LIB_EVIDENCE_DUMP=<file>` (development): every library decision's full evidence —
+/// all observations including those set aside or not used, identity basis, the database fit —
+/// is appended to `<file>` as one JSON line per input, for replaying fusion policies offline
+/// (v0.2 S5). Version strings and offsets only; no source text.
+pub fn evidence_dump_path() -> Option<&'static std::path::Path> {
+    static P: LazyLock<Option<std::path::PathBuf>> =
+        LazyLock::new(|| std::env::var_os("JSINTEL_LIB_EVIDENCE_DUMP").filter(|v| !v.is_empty()).map(std::path::PathBuf::from));
+    P.as_deref()
+}
+
+thread_local! {
+    static DUMPED: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The evidence records collected on this thread since the last call (see
+/// [`evidence_dump_path`]).
+pub fn take_evidence_dump() -> Vec<serde_json::Value> {
+    DUMPED.with(|d| std::mem::take(&mut *d.borrow_mut()))
+}
+
+fn dump_record(name: &str, e: &Entry, used: &[Observation], basis: &BTreeSet<&'static str>, confidence: &str, d: &fusion::Decision) {
+    let ob = |o: &Observation| {
+        serde_json::json!({
+            "detector": o.detector.name(), "family": o.detector.family(), "candidates": o.candidates,
+            "provenance": o.provenance, "span": o.span, "attribution": o.attribution.name(), "label": o.label,
+            "used": used.iter().any(|u| u.detector == o.detector && u.provenance == o.provenance && u.candidates == o.candidates),
+        })
+    };
+    let fit = e.db_fit.as_ref().map(|f| {
+        serde_json::json!({ "best": f.best, "matched": f.matched, "lacks": f.lacks, "thin": f.thin.iter().collect::<BTreeSet<_>>() })
+    });
+    let rec = serde_json::json!({
+        "name": name, "identity_basis": basis, "identity_confidence": confidence, "anchor_hits": e.anchor_hits,
+        "unverified_name": e.unverified_name, "published_known": !e.published.is_empty(),
+        "published": e.obs.iter().flat_map(|o| &o.candidates).filter_map(|v| e.published(v).map(|p| (v.clone(), p))).collect::<BTreeMap<_, _>>(),
+        "applicable": e.applicable.iter().map(|d| d.name()).collect::<Vec<_>>(),
+        "observations": e.obs.iter().map(ob).collect::<Vec<_>>(), "db_fit": fit,
+        "decision": { "status": d.status.name(), "version": d.version, "how": d.how },
+    });
+    DUMPED.with(|v| v.borrow_mut().push(rec));
+}
+
 /// One library finding from its evidence: decision, evidence string, advisories.
 fn library(name: String, e: Entry, policy: &Policy) -> Library {
     // A version that only proximity or a learned name ties to this library (a version constant,
     // a phrase, the nearest literal) and that npm never published for it is another package's
-    // (zrender's version inside an ECharts build): set aside when the code has a database fit.
+    // (zrender's version inside an ECharts build): set aside whenever the release list is known,
+    // whether or not the code fits any indexed release.
     let mut set_aside: Vec<String> = Vec::new();
-    let obs: Vec<Observation> = match &e.db_fit {
-        Some(f) => e
-            .obs
-            .iter()
-            .filter(|o| {
-                let weak = matches!(o.detector, Detector::VersionPhrase | Detector::VersionAssignment | Detector::NearestLiteral);
-                let unpublished = o.candidates.len() == 1 && f.published(&o.candidates[0]) == Some(false);
-                if weak && unpublished {
-                    set_aside.push(format!("{} ({}) is not a published release of {name}: set aside", o.candidates[0], o.label));
-                }
-                !(weak && unpublished)
-            })
-            .cloned()
-            .collect(),
-        None => e.obs.clone(),
-    };
+    let obs: Vec<Observation> = e
+        .obs
+        .iter()
+        .filter(|o| {
+            let weak = matches!(o.detector, Detector::VersionPhrase | Detector::VersionAssignment | Detector::NearestLiteral);
+            let unpublished = o.candidates.len() == 1 && e.published(&o.candidates[0]) == Some(false);
+            if weak && unpublished {
+                set_aside.push(format!("{} ({}) is not a published release of {name}: set aside", o.candidates[0], o.label));
+            }
+            !(weak && unpublished)
+        })
+        .cloned()
+        .collect();
+    // Identity first (spec: reject weak package identity before voting). A finding whose
+    // identity evidence is weak keeps its name, but versions that only proximity, a phrase or a
+    // learned name ties to it do not vote. Evidence that names the library itself still does: a
+    // banner, its own code constant (`jQuery.fn.jquery`, three's `REVISION`), a version set on an
+    // object named after it, its code's fit to the version database's releases.
+    let found: BTreeSet<Detector> = e.obs.iter().map(|o| o.detector).collect();
+    let mut basis = e.basis.clone();
+    if e.unverified_name {
+        basis.insert("banner-unverified");
+    } else if found.contains(&Detector::Banner) {
+        basis.insert("banner");
+    }
+    // A licence banner with no code evidence of the package (no anchors, no function or
+    // database fingerprint) says only that the text is there.
+    let code_evidence = e.anchor_hits > 0 || ["fingerprint", "function-fingerprint", "version-db"].iter().any(|b| basis.contains(b));
+    if basis.contains("licence-banner") && !code_evidence {
+        basis.insert("banner-only");
+    }
+    let confidence = if basis.contains("banner-only") { "low" } else { identity_confidence(&basis, e.anchor_hits) };
+    let weak_identity = confidence == "low";
+    let mut obs = obs;
+    if weak_identity {
+        let before = obs.len();
+        // ... unless npm's release list for the package has that version (a published release
+        // of it, not another package's number such as React's `16.8.0` beside a weak match)
+        obs.retain(|o| {
+            matches!(o.detector, Detector::Banner | Detector::ReleaseDb | Detector::AstConstant | Detector::RevisionConstant)
+                || (o.detector == Detector::VersionAssignment && o.label.ends_with(SELF_NAMED))
+                || (o.candidates.len() == 1 && e.published(&o.candidates[0]) == Some(true))
+        });
+        let dropped = before - obs.len();
+        if dropped > 0 {
+            set_aside.push(format!("identity evidence is weak: {dropped} version observation(s) from nearby code or learned names not used"));
+        }
+    }
     let mut d = fusion::decide(&obs, policy);
     // A stated version whose release's features fit the code clearly worse than the best fit
     // (it lacks at least max(10, a fifth of the matched features) more): the file's claim and its
@@ -1800,11 +1898,31 @@ fn library(name: String, e: Entry, policy: &Policy) -> Library {
                 );
                 d.status = fusion::Status::Conflict;
                 d.version = None;
-                let mut cands = vec![fusion::Candidate { version: v, groups: 1, support_permille: None }];
+                let mut cands = vec![fusion::Candidate { version: v.clone(), groups: 1, support_permille: None }];
                 cands.extend(fits.into_iter().map(|f| fusion::Candidate { version: f, groups: 1, support_permille: None }));
                 d.candidates = cands;
             }
         }
+        // A stated version the database cannot judge (older than every indexed release, or one
+        // npm never published) against a clear single-release fit of enough features: the
+        // claim and the code disagree.
+        if d.status == fusion::Status::Exact && !decided_by_db && stated.len() <= 1 && matched >= 20 && f.lacks(&v).is_none() {
+            let db = obs.iter().find(|o| o.detector == Detector::ReleaseDb && o.attribution == Attribution::Probable && !o.candidates.contains(&v));
+            let oldest = f.lacks.first().and_then(|(r, _)| parse_version(r));
+            let below = parse_version(&v).zip(oldest).is_some_and(|(x, o)| x < o);
+            if let Some(db) = db.filter(|_| below || e.published(&v) == Some(false)) {
+                let why = if below { "older than every indexed release" } else { "not a published release" };
+                d.how = format!("conflicting evidence: {v} ({}, {why}) but its code fits {} ({matched} matching features)", d.how, db.candidates.join(" | "));
+                d.status = fusion::Status::Conflict;
+                d.version = None;
+                let mut cands = vec![fusion::Candidate { version: v, groups: 1, support_permille: None }];
+                cands.extend(db.candidates.iter().map(|f| fusion::Candidate { version: f.clone(), groups: 1, support_permille: None }));
+                d.candidates = cands;
+            }
+        }
+    }
+    if evidence_dump_path().is_some() {
+        dump_record(&name, &e, &obs, &basis, confidence, &d);
     }
     let mut evidence = match &e.identity {
         Some(id) => format!("{id}; version: {}", d.how),
@@ -1821,12 +1939,19 @@ fn library(name: String, e: Entry, policy: &Policy) -> Library {
     }
     let version = d.version.clone().unwrap_or_else(|| "unknown".to_string());
     let exact = d.status == fusion::Status::Exact;
-    let confirmed = if exact && !e.unverified_name { advisories(&name, &version) } else { vec![] };
+    // Confirmed advisories need an exact version of an identity of at least medium confidence;
+    // anything weaker gets them as possible advisories only.
+    let confirmed = if exact && !e.unverified_name && !weak_identity { advisories(&name, &version) } else { vec![] };
     if e.unverified_name {
         evidence = format!("{evidence} (name as the banner writes it; not matched to a known package)");
     }
     // What would apply if a candidate is the real version: possible, not confirmed.
     let mut possible_advisories: Vec<String> = Vec::new();
+    if exact && weak_identity {
+        for a in advisories(&name, &version) {
+            possible_advisories.push(format!("if this is {name} {version} (weak identity): {a}"));
+        }
+    }
     if !exact {
         for c in &d.candidates {
             for a in advisories(&name, &c.version) {
@@ -1837,17 +1962,10 @@ fn library(name: String, e: Entry, policy: &Policy) -> Library {
             }
         }
     }
-    let found: BTreeSet<Detector> = e.obs.iter().map(|o| o.detector).collect();
-    let mut basis = e.basis.clone();
-    if e.unverified_name {
-        basis.insert("banner-unverified");
-    } else if found.contains(&Detector::Banner) {
-        basis.insert("banner");
-    }
-    let confidence = identity_confidence(&basis, e.anchor_hits);
     Library {
         identity_basis: basis.iter().map(|b| b.to_string()).collect(),
         identity_confidence: Some(confidence.to_string()),
+        extent: jsintel_core::Extent(e.code_span.or_else(|| extent(&e)).map(|(a, b)| (a as u32, b as u32))),
         advisories: confirmed,
         advisories_from: "built-in".into(),
         version_status: Some(d.status.name().to_string()),
@@ -1960,6 +2078,15 @@ fn version_features(src: &str) -> std::collections::HashSet<u64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stable_only_release_list_cannot_rule_out_a_pre_release() {
+        let e = Entry { published: ["2.0.0".to_string(), "2.1.0".to_string()].into_iter().collect(), ..Default::default() };
+        assert_eq!(e.published("2.1.0"), Some(true));
+        assert_eq!(e.published("2.0.5"), Some(false));
+        assert_eq!(e.published("2.2.0-rc.1"), None);
+        assert_eq!(Entry::default().published("2.1.0"), None);
+    }
+
     use super::*;
 
     #[test]
