@@ -1,0 +1,54 @@
+# Libraries and Advisories
+
+JSIntel identifies third-party libraries inside bundles and reports their versions and known vulnerabilities.
+
+## How libraries are identified
+
+- Code fingerprints for thousands of popular npm packages
+- Banner comments (`/*! jQuery v3.4.1 */`)
+- Version constants in the code
+- Package paths in source maps (`node_modules/<name>/…`)
+
+Bundled dependencies are reported under the package that includes them.
+
+## Example
+
+```text
+[library] jquery 3.4.1 (banner comment)
+    CVE-2020-11022 / CVE-2020-11023 (XSS in htmlPrefilter)
+```
+
+## Advisory lookup
+
+| Option | Source | Network |
+|---|---|---|
+| *(default)* | Built-in advisory table | None |
+| `--osv` | [OSV](https://osv.dev) online | Sends package names and versions to api.osv.dev |
+| `--osv-db PATH` | OSV export on disk | None |
+
+```bash
+jsintel --osv ./dist
+jsintel --osv-db ./osv-npm ./dist
+```
+
+## Better version detection
+
+Use the optional version database (see [Installation](02-installation.md#optional-version-database)):
+
+```bash
+jsintel --lib-db ./jsintel-versions-v2.vdb ./dist
+```
+
+## Reading the results (JSON)
+
+| Field | Meaning |
+|---|---|
+| `version` | Detected version, or `unknown` |
+| `version_status` | `conflict` when evidence disagrees, `ambiguous` when several releases match |
+| `version_candidates` | Possible versions when no single version is certain |
+| `identity_confidence` | `high`, `medium` or `low` |
+| `advisories` | Known advisories for a confirmed version |
+| `possible_advisories` | Advisories that apply if a weaker match or candidate is correct |
+| `includes` | Bundled dependencies |
+
+Treat `low` identity matches and `possible_advisories` as leads to verify.
