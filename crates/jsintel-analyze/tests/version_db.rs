@@ -262,3 +262,24 @@ fn a_foreign_banner_is_not_its_package() {
     assert_eq!(names, ["jquery"], "{:?}", r.libraries.iter().map(|l| &l.evidence).collect::<Vec<_>>());
     assert!(r.libraries[0].evidence.contains("foreign banner"), "{}", r.libraries[0].evidence);
 }
+
+#[test]
+fn code_that_states_and_fits_a_release_outvotes_an_edited_banner() {
+    // jQuery's own constant and its code say 3.5.1; only the banner says 1.4.2
+    let mut src = "/*! jQuery JavaScript Library v1.4.2 */\n".to_string();
+    src.push_str(&source(None).replace("/** @license Lodash <https://lodash.com/> */\n", ""));
+    src.push_str("var jQuery=function(){};jQuery.fn=jQuery.prototype={jquery:\"3.5.1\",constructor:jQuery,length:0};\n");
+    let all = features(&src);
+    let find = |db| {
+        let r = analyze("vendor.js", &src, &Options { version_db: Some(db), ..Options::default() });
+        r.libraries.into_iter().find(|l| l.name == "jquery").expect("jquery")
+    };
+    let half = all[..all.len() / 2].to_vec();
+    let db = container("jquery", shard(&[("1.4.2", half.clone()), ("3.5.1", all.clone()), ("3.6.0", half.clone())]), "outvote");
+    let l = find(db);
+    assert_eq!((l.version.as_str(), l.version_status.as_deref()), ("3.5.1", Some("exact")), "{}", l.evidence);
+    assert!(l.evidence.contains("disagrees with the code"), "{}", l.evidence);
+    // when the code fits neither statement, nothing is decided
+    let db = container("jquery", shard(&[("1.4.2", half.clone()), ("2.0.0", all.clone()), ("3.5.1", half)]), "neither");
+    assert_eq!(find(db).version_status.as_deref(), Some("conflict"));
+}

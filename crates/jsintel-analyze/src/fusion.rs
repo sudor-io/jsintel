@@ -427,6 +427,29 @@ fn conservative(gs: &[Group]) -> Decision {
                 how: lead.label.clone(),
             };
         }
+        // Two ties that share releases agree (the file is the same build in 3.3.3 and 3.3.4, and
+        // its code fits 3.0.0 to 3.3.4): the shared releases are what both allow. One left is
+        // that release; a disagreement is only an empty intersection.
+        if tier == 3 && in_tier.len() > 1 {
+            let mut shared: Vec<&String> = in_tier[0].candidates.iter().collect();
+            shared.retain(|v| in_tier[1..].iter().all(|g| g.candidates.contains(v)));
+            if let [first, .., last] = shared.as_slice() {
+                return Decision {
+                    status: Status::Ambiguous,
+                    version: None,
+                    candidates: shared.iter().map(|v| Candidate { version: (*v).clone(), groups: in_tier.len() as u32, support_permille: None }).collect(),
+                    how: format!("{} releases fit all of its evidence ({first} to {last})", shared.len()),
+                };
+            }
+            if let [one] = shared.as_slice() {
+                return Decision {
+                    status: Status::Exact,
+                    candidates: candidates(gs, Some(one), None),
+                    version: Some((*one).clone()),
+                    how: format!("the only release that fits all of its evidence: {}", in_tier[0].lead().label),
+                };
+            }
+        }
         let status = if tier == 3 && in_tier.len() == 1 {
             Status::Ambiguous
         } else {
@@ -532,6 +555,17 @@ mod tests {
             "the disagreeing database fit is still reported"
         );
         assert_eq!(d.candidates[0].version, "3.7.1");
+    }
+
+    #[test]
+    fn two_ties_that_share_releases_agree() {
+        let d = decide(&[o(BuildHash, &["1.0.0", "1.0.1"], "build_hash"), o(ReleaseDb, &["1.0.0", "1.0.1", "1.1.0"], "db")], &Policy::Conservative);
+        assert_eq!((d.status, d.version.as_deref()), (Status::Ambiguous, None));
+        assert_eq!(d.candidates.iter().map(|c| c.version.as_str()).collect::<Vec<_>>(), ["1.0.0", "1.0.1"]);
+        let d = decide(&[o(BuildHash, &["1.0.0", "1.0.1"], "build_hash"), o(ReleaseDb, &["1.0.1", "1.1.0"], "db")], &Policy::Conservative);
+        assert_eq!((d.status, d.version.as_deref()), (Status::Exact, Some("1.0.1")));
+        let d = decide(&[o(BuildHash, &["1.0.0", "1.0.1"], "build_hash"), o(ReleaseDb, &["2.0.0", "2.1.0"], "db")], &Policy::Conservative);
+        assert_eq!(d.status, Status::Conflict, "nothing in common is a conflict");
     }
 
     #[test]

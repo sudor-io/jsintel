@@ -197,6 +197,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule("grafana_service_account_token", Sensitive, High, &["glsa_"], r"\b(glsa_[A-Za-z0-9_]{32,64})\b")
             .random()
             .source("https://grafana.com/docs/grafana/latest/administration/service-accounts/migrate-api-keys/"),
+        // A DER SubjectPublicKeyInfo for an RSA key starts with these fixed bytes (RFC 5280, RFC
+        // 8017): the public half of a key pair (extension manifests, JWT verification).
+        rule("rsa_public_key", Public, High, &["miibijanbgkqhki", "miicijanbgkqhki", "migfma0gcsqgsib3"],
+             r"\b((?:MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A|MIICIjANBgkqhkiG9w0BAQEFAAOCAg8A|MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCB)[A-Za-z0-9+/]{100,}={0,2})")
+            .note("RSA public key: public by definition")
+            .source("https://www.rfc-editor.org/rfc/rfc5280"),
         rule("mpulse_api_key", Public, High, &["go-mpulse"], r"go-mpulse\.net/boomerang/([A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){4})\b")
             .note("Akamai mPulse API key: public by design (in every page's beacon loader)")
             .source("https://techdocs.akamai.com/mpulse-boomerang/docs/implementation"),
@@ -353,6 +359,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             .random()
             .generic(generic_key_class)
             .note("random-looking value under a key-like name, in no known provider format: verify whether it is a credential"),
+        // The project token an SDK is started with: `analytics.init({token: "<uuid>"})`. A UUID
+        // under a bare `token` is usually an id; handed to `init` it is the SDK's key.
+        rule("generic_api_key", Unknown, Low, &["init(", "init ("],
+             r#"(?i)\.init\s*\(\s*\{[^{}]{0,200}?\b(token|(?:api|client|project|app|public)[_-]?(?:key|token))["']?\s*:\s*["'`]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})["'`]"#)
+            .generic(|_| Some(Unknown))
+            .note("random-looking value under a key-like name, in no known provider format: verify whether it is a credential"),
         rule("url_secret_param", Sensitive, Low, &["key=", "token=", "secret="],
              r#"(?i)[?&](api[_-]?key|apikey|access[_-]?token|auth[_-]?token|client[_-]?secret|secret|token|key)=([A-Za-z0-9_\-.~+/]{16,128}={0,2})"#)
             .random()
@@ -425,7 +437,8 @@ fn class_from_name(caps: &regex::Captures) -> Option<SecretClass> {
             || (last == "token" && matches!(prev, "auth" | "access" | "api" | "bearer" | "private" | "refresh" | "session" | "service" | "admin" | "master" | "secret"))
             || (last == "key" && matches!(prev, "api" | "secret" | "private" | "signing" | "encryption" | "master" | "admin" | "access"))
             || matches!(last, "apikey" | "authtoken" | "accesstoken" | "secretkey" | "privatekey");
-        if strong || names_a_provider(name) {
+        // (the slot's own name: in `row.token` the object is no provider)
+        if strong || names_a_provider(name.rsplit('.').next().unwrap_or(name)) {
             return Some(Unknown);
         }
         return None;
@@ -442,8 +455,19 @@ fn class_from_name(caps: &regex::Captures) -> Option<SecretClass> {
 
 /// The words of a name without a trailing carrier word: `apiKeyValue` → `api key`,
 /// `secretStr` → `secret` (the name of the holder, not of what it holds).
+///
+/// Build tools expose configuration to browser code only under a fixed prefix (Create React App
+/// `REACT_APP_`, Next.js `NEXT_PUBLIC_`, Vite `VITE_`, Vue CLI `VUE_APP_`, Expo `EXPO_PUBLIC_`,
+/// Gatsby, Nuxt, Angular): the prefix is not part of the name (`react` and `public` would
+/// otherwise make `REACT_APP_CLIENT_ID` a React list key and `NEXT_PUBLIC_MAPS_KEY` a public key).
 fn core_words(name: &str) -> Vec<String> {
-    let mut w = name_words(name);
+    const ENV_PREFIX: &[&str] = &["REACT_APP_", "NEXT_PUBLIC_", "VITE_APP_", "VITE_", "VUE_APP_", "EXPO_PUBLIC_", "NUXT_PUBLIC_", "GATSBY_", "NG_APP_"];
+    let slot = name.rsplit('.').next().unwrap_or(name);
+    let slot = ENV_PREFIX.iter().find_map(|p| slot.strip_prefix(p)).filter(|r| !r.is_empty());
+    let mut w = match slot {
+        Some(rest) => name_words(rest),
+        None => name_words(name),
+    };
     while w.len() > 1 && w.last().is_some_and(|l| matches!(l.as_str(), "value" | "val" | "str" | "string")) {
         w.pop();
     }
@@ -612,8 +636,10 @@ fn password_class(caps: &regex::Captures) -> Option<SecretClass> {
     if slug || code || css_class(value) {
         return None;
     }
-    // Short values cannot reach a fixed entropy: ask for (nearly) all-distinct characters.
-    let min_entropy = 2.5f64.min((value.chars().count() as f64).log2() - 0.25);
+    // Short values cannot reach a fixed entropy: ask for (nearly) all-distinct characters. Under
+    // 8 characters the scan also requires a login context, so one repeated character is allowed.
+    let n = value.chars().count();
+    let min_entropy = if n < 8 { 1.5 } else { 2.5f64.min((n as f64).log2() - 0.25) };
     if n_classes < 2 || !(classes[2] || classes[3]) || reference || placeholder || email || repetitive(value) || entropy(value) < min_entropy {
         return None;
     }

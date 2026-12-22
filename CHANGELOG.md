@@ -20,8 +20,21 @@ Libraries:
   file name or URL naming the library and its version (`jquery-3.5.1.min.js`, `/npm/x@1.2.3/`): `learned_pattern`.
 - An application release identifier (`SENTRY_RELEASE`, `release`, `buildId`, `appVersion`), a commit hash or an
   unusual pre-release tag is never taken as a library version from nearby code (fixes S8-1).
-
-- Fingerprints: ECharts refreshed from 13 releases (its builds were missed), Ember (`ember-source`) added.
+- The fingerprint index grew from about 3 300 to 6 453 npm packages (3 639 of jsDelivr's 5 000 most requested are in
+  it), covers every recorded release of a library, not only the strings most releases share, and reads each release's
+  browser build (`tools/libfp/extend_index.py`). ECharts refreshed, Ember (`ember-source`) added.
+- Weak matches need two kinds of evidence. Fewer than ten strings of a package with few recorded functions name it only
+  when three of them are strings most releases share, or three of its functions match too. Functions name a package when
+  four of those most releases share (and 30 % of them) match, when three match beside one of its strings, or when five
+  match and it has under eight strings (`function-fingerprint`).
+- Relations cover the larger index, so a bundled dependency is reported under the package that includes it. A package is
+  no longer renamed to a less used one that pins it (`lexical` to `@lexical/yjs`, `ag-grid-community` to
+  `ag-grid-enterprise`), and a republished copy (`jquery-slim`) is not a library of its own. Each package's relations are
+  read only when it is found.
+- A library keeps its own version constant inside the code of a package that bundles it.
+- When the code states one version and its features fit that release, a banner that says another no longer wins; when the
+  code fits other releases and states nothing, the result is a conflict instead of the banner's version.
+- Two ties that share releases are a tie of the shared ones (exact when one is left), not a conflict.
 
 Secrets:
 - New provider formats, each written from the provider's documentation (linked in `docs/secret-rules.md`): Doppler,
@@ -32,6 +45,11 @@ Secrets:
   Contentful CMA tokens, Mailchimp API keys, Databricks tokens, Docker Hub tokens, Heroku OAuth tokens, PlanetScale
   tokens and passwords, Square access tokens, Flutterwave secret keys, Replicate, Pulumi and Groq API keys; public:
   Square application IDs, Flutterwave public keys, Razorpay key IDs, Adyen client keys, Braintree tokenization keys.
+- Names of build-time configuration are read without the build tool's prefix (`REACT_APP_`, `NEXT_PUBLIC_`, `VITE_`, …):
+  `REACT_APP_CLIENT_ID` was taken for a React list key and `NEXT_PUBLIC_MAPS_KEY` for a public key's name.
+- Class fields compiled to a helper call (`_defineProperty(this, "clientId", "…")`) name their value; the token an SDK is
+  started with (`sdk.init({token: "<uuid>"})`) is a lead; an id under `row.token` is not (the object is no provider).
+- A 5–7 character password beside a user name may repeat a character. RSA public keys are reported as public.
 - `generic_api_key` leaves per-visit values alone (form/post keys, anti-forgery and verification tokens, paging and
   feedback tokens).
 

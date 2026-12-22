@@ -45,6 +45,11 @@ or with only its source-map comment removed) is reported with that exact version
 version constant, a version pattern learned from the library's published builds (`learned_pattern`), or a
 file name such as `jquery-3.5.1.min.js`.
 
+A library is identified by strings and functions that no other indexed package has. Weak matches need two kinds of
+evidence: a few strings seen only in single releases count only beside some of the package's functions, and a few such
+functions only beside one of its strings, unless the package has hardly any strings. When the version a banner states
+does not fit the code, the version stated in the code wins if the code fits it; otherwise the result is `conflict`.
+
 An application's release identifier (`SENTRY_RELEASE`, `release`, `buildId`, `appVersion`) is never taken as
 a library version, and neither is a version with a commit hash or an unusual pre-release tag that only nearby
 code ties to the library.

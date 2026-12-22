@@ -26,7 +26,7 @@
 //! The advisory table is a small built-in seed; OSV (online or an offline export) replaces it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use aho_corasick::AhoCorasick;
 use jsintel_core::{Library, VersionCandidate, VersionEvidence};
@@ -88,6 +88,14 @@ struct Fingerprint {
     /// its releases: identity that survives production builds without its messages.
     #[serde(default)]
     fn_anchors: Vec<String>,
+    /// More functions unique to the package, chosen so that every recorded release has several
+    /// (`tools/libfp/extend_index.py`): 16 hex digits each, concatenated.
+    #[serde(default)]
+    fn_cover: String,
+    /// How many of `anchors`, from the first, most of the package's releases share. The rest cover
+    /// single releases and say less on their own.
+    #[serde(default)]
+    common: usize,
     /// Packages with the same code under other names (forks, re-packages), from the builder.
     #[serde(default)]
     group: Vec<String>,
@@ -117,75 +125,106 @@ struct RelationFile {
     /// Package → its runtime dependencies (npm metadata, three levels) that are in the identity
     /// index, each with the first and last of the package's releases that declare it. Found
     /// inside or next to it (where a bundler puts a dependency), they are reported as part of it.
-    #[serde(default)]
-    includes: HashMap<String, HashMap<String, Vec<String>>>,
+    /// One string per package (`name first last|name first last|…`), parsed when it is found.
+    #[serde(default, borrow)]
+    includes: HashMap<&'static str, &'static str>,
     /// Package → the packages the engine reports on its own published builds (a vendored loader,
     /// bundled plugins, shared strings): found within its code, they are part of it.
-    #[serde(default)]
-    carries: HashMap<String, Vec<String>>,
+    #[serde(default, borrow)]
+    carries: HashMap<&'static str, &'static str>,
     /// Package → the package that releases it in lockstep (pins it at its own version, and it
     /// never published on its own: `@vue/runtime-core` → `vue`), for every package the engine
     /// can name (indexed, in the version database, or by a banner): such a component's code is
     /// reported as that package.
-    #[serde(default)]
-    part_of: HashMap<String, String>,
+    #[serde(default, borrow)]
+    part_of: HashMap<&'static str, &'static str>,
 }
 
 type Range = ((u32, u32, u32), (u32, u32, u32));
 
+type Includes = HashMap<String, Option<Range>>;
+type Carries = std::collections::HashSet<String>;
+
+/// The relations of the packages asked for: a file's findings need a handful of the thousands of
+/// entries, so each is parsed the first time it is.
 struct Relations {
-    /// package → normal forms (`name_norm`) of its dependencies, with the releases declaring each
-    includes: HashMap<String, HashMap<String, Option<Range>>>,
-    /// package → normal forms of what its builds carry (and of every indexed library that names
-    /// it in `contained_in`)
-    carries: HashMap<String, std::collections::HashSet<String>>,
-    part_of: HashMap<String, String>,
-    /// library index → indexes of the indexed libraries it includes or carries (hollow rule)
-    holds: HashMap<usize, Vec<usize>>,
+    file: RelationFile,
+    /// normal form (`name_norm`) → library index
+    by_norm: HashMap<String, usize>,
+    /// package → the indexed libraries that name it in `contained_in`
+    contained: HashMap<&'static str, Vec<usize>>,
+    includes: Vec<OnceLock<Option<Includes>>>,
+    carries: Vec<OnceLock<Option<Carries>>>,
+    holds: Vec<OnceLock<Vec<usize>>>,
 }
 
 static REL: LazyLock<Relations> = LazyLock::new(|| {
     let db = &*DB;
-    let file: RelationFile = serde_json::from_str(include_str!("../data/librel.json")).unwrap_or_default();
-    let includes: HashMap<String, HashMap<String, Option<Range>>> = file
-        .includes
-        .into_iter()
-        .map(|(y, deps)| {
-            let m = deps
-                .into_iter()
-                .map(|(x, r)| {
-                    let range = match r.as_slice() {
-                        [a, b] => parse_version(a).zip(parse_version(b)),
-                        _ => None,
-                    };
-                    (name_norm(&x), range)
-                })
-                .collect();
-            (y, m)
-        })
-        .collect();
-    let mut carries: HashMap<String, std::collections::HashSet<String>> =
-        file.carries.into_iter().map(|(y, xs)| (y, xs.iter().map(|x| name_norm(x)).collect())).collect();
+    let mut contained: HashMap<&'static str, Vec<usize>> = HashMap::new();
     for (x, fp) in db.fps.iter().enumerate() {
         for c in &fp.contained_in {
-            carries.entry(c.clone()).or_default().insert(name_norm(&db.names[x]));
+            contained.entry(c).or_default().push(x);
         }
     }
-    let by_norm: HashMap<String, usize> = db.names.iter().enumerate().map(|(i, n)| (name_norm(n), i)).collect();
-    let mut holds: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (y, set) in includes.iter().map(|(y, m)| (y, m.keys().collect::<Vec<_>>())).chain(carries.iter().map(|(y, s)| (y, s.iter().collect()))) {
-        let Some(&b) = db.by_name.get(y) else { continue };
-        for n in set {
-            if let Some(&a) = by_norm.get(n) {
-                let v = holds.entry(b).or_default();
-                if a != b && !v.contains(&a) {
-                    v.push(a);
-                }
-            }
-        }
+    let n = db.names.len();
+    Relations {
+        file: serde_json::from_str(include_str!("../data/librel.json")).unwrap_or_default(),
+        by_norm: db.names.iter().enumerate().map(|(i, n)| (name_norm(n), i)).collect(),
+        contained,
+        includes: (0..n).map(|_| OnceLock::new()).collect(),
+        carries: (0..n).map(|_| OnceLock::new()).collect(),
+        holds: (0..n).map(|_| OnceLock::new()).collect(),
     }
-    Relations { includes, carries, part_of: file.part_of, holds }
 });
+
+impl Relations {
+    /// Normal forms of the package's dependencies, with the releases declaring each. (Only
+    /// indexed packages have relations.)
+    fn includes(&self, name: &str) -> Option<&Includes> {
+        let cell = &self.includes[*DB.by_name.get(name)?];
+        cell.get_or_init(|| {
+            let deps = self.file.includes.get(name)?.split('|').map(|d| {
+                let mut f = d.split(' ');
+                let x = name_norm(f.next().unwrap_or_default());
+                (x, f.next().and_then(parse_version).zip(f.next().and_then(parse_version)))
+            });
+            Some(deps.collect())
+        })
+        .as_ref()
+    }
+
+    /// Normal forms of what the package's builds carry, and of every indexed library that names
+    /// it in `contained_in`.
+    fn carries(&self, name: &str) -> Option<&Carries> {
+        let cell = &self.carries[*DB.by_name.get(name)?];
+        cell.get_or_init(|| {
+            let (seen, inside) = (self.file.carries.get(name), self.contained.get(name));
+            if seen.is_none() && inside.is_none() {
+                return None;
+            }
+            let seen = seen.into_iter().flat_map(|s| s.split('|')).map(name_norm);
+            Some(seen.chain(inside.into_iter().flatten().map(|&x| name_norm(&DB.names[x]))).collect())
+        })
+        .as_ref()
+    }
+
+    /// The indexed libraries that library `lib` includes or carries (hollow rule).
+    fn holds(&self, lib: usize) -> &[usize] {
+        self.holds[lib].get_or_init(|| {
+            let name = &DB.names[lib];
+            let deps = self.includes(name).into_iter().flat_map(|m| m.keys());
+            let mut v: Vec<usize> =
+                deps.chain(self.carries(name).into_iter().flatten()).filter_map(|n| self.by_norm.get(n).copied()).filter(|&a| a != lib).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
+    }
+
+    fn part_of(&self, name: &str) -> Option<&'static str> {
+        self.file.part_of.get(name).copied()
+    }
+}
 
 struct Db {
     names: Vec<String>,
@@ -207,6 +246,8 @@ struct Db {
     sentence: Vec<bool>,
     /// library index → has at least one sentence anchor
     has_sentence: Vec<bool>,
+    /// how many strings are credited to each library
+    string_count: Vec<usize>,
     /// version phrases (case-insensitive) and their library
     phrases: AhoCorasick,
     phrase_owner: Vec<usize>,
@@ -214,6 +255,11 @@ struct Db {
     contains: Vec<Vec<usize>>,
     /// function anchor hash → library index; library index → its number of function anchors
     fn_anchor: HashMap<u64, usize>,
+    /// the function anchors most releases share, and how many each library has
+    fn_common: std::collections::HashSet<u64>,
+    fn_common_count: Vec<usize>,
+    /// anchor index → most of its library's releases share it
+    common: Vec<bool>,
     fn_count: Vec<usize>,
     /// every learned version name, exact case (`version`, `VERSION`, `reconcilerVersion`, …):
     /// `VERSION` is lodash's, `version` core-js's, and a case-fold mixed them up
@@ -247,38 +293,47 @@ static DB: LazyLock<Db> = LazyLock::new(|| {
     let file: FingerprintFile = serde_json::from_str(include_str!("../data/libfp.json")).expect("valid libfp.json");
     step("parse");
     let (mut names, mut fps, mut owner) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut identifier, mut sentence) = (Vec::new(), Vec::new());
+    let (mut identifier, mut sentence, mut common) = (Vec::new(), Vec::new(), Vec::new());
     let mut has_message = Vec::new();
     let mut has_sentence = Vec::new();
+    let mut string_count = Vec::new();
     let (mut substrings, mut ac_anchor, mut literal_anchor) = (Vec::new(), Vec::new(), HashMap::new());
     for (i, (name, fp)) in file.libraries.into_iter().enumerate() {
-        let (mut message, mut sentences) = (false, false);
+        let (mut message, mut sentences, mut strings) = (false, false, 0);
         // each anchor classified once (identifier, sentence); strings are not kept, only their
         // hashes and, for the curated substring anchors, the automaton's patterns
-        let mut add = |a: &str, substring: bool| {
+        let mut add = |a: &str, substring: bool, shared: bool| {
+            common.push(shared);
             let at = owner.len();
+            let mut credited = true;
             if substring {
                 substrings.push(a.to_string());
                 ac_anchor.push(at);
             } else {
-                literal_anchor.entry(crate::fnfp::string_hash(a)).or_insert(at);
+                // A string two packages have counts for one of them. The other must not be asked
+                // for it: its kinds of evidence are those of the strings credited to it.
+                credited = *literal_anchor.entry(crate::fnfp::string_hash(a)).or_insert(at) == at;
             }
             let (id, sen) = (is_identifier(a), is_sentence(a));
-            message |= !id;
-            sentences |= sen;
+            if credited {
+                message |= !id;
+                sentences |= sen;
+                strings += 1;
+            }
             identifier.push(id);
             sentence.push(sen);
             owner.push(i);
         };
         let substring = fp.source != "popular";
-        for a in &fp.anchors {
-            add(a, substring);
+        for (k, a) in fp.anchors.iter().enumerate() {
+            add(a, substring, substring || k < fp.common);
         }
         for a in &fp.literal_anchors {
-            add(a, false);
+            add(a, false, false);
         }
         has_message.push(message);
         has_sentence.push(sentences);
+        string_count.push(strings);
         names.push(name);
         fps.push(fp);
     }
@@ -306,8 +361,11 @@ static DB: LazyLock<Db> = LazyLock::new(|| {
     step("tables");
     let by_name = names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
     let version_names = fps.iter().flat_map(|fp| fp.version_keys.iter().cloned()).collect();
+    let fn_common_count = fps.iter().map(|fp| fp.fn_anchors.len()).collect();
+    let fn_common = fps.iter().flat_map(|fp| &fp.fn_anchors).filter_map(|h| u64::from_str_radix(h, 16).ok()).collect();
     let mut fn_anchor = HashMap::new();
-    let fn_count = fps
+    // how many functions identify each library (common and covering ones)
+    let fn_count: Vec<usize> = fps
         .iter()
         .enumerate()
         .map(|(i, fp)| {
@@ -315,7 +373,12 @@ static DB: LazyLock<Db> = LazyLock::new(|| {
             for &h in &hs {
                 fn_anchor.insert(h, i);
             }
-            hs.len()
+            for h in fp.fn_cover.as_bytes().chunks_exact(16) {
+                if let Some(h) = std::str::from_utf8(h).ok().and_then(|h| u64::from_str_radix(h, 16).ok()) {
+                    fn_anchor.entry(h).or_insert(i);
+                }
+            }
+            hs.len().max(fp.fn_cover.len() / 16)
         })
         .collect();
     Db {
@@ -329,10 +392,14 @@ static DB: LazyLock<Db> = LazyLock::new(|| {
         has_message,
         sentence,
         has_sentence,
+        string_count,
         phrases,
         phrase_owner,
         contains,
         fn_anchor,
+        fn_common,
+        fn_common_count,
+        common,
         fn_count,
         version_names,
         by_name,
@@ -872,6 +939,38 @@ impl<'a: 's, 's> Visit<'a> for EscapedLiterals<'s> {
     }
 }
 
+/// Functions unique to a package that identify it alone, and beside one of its strings.
+const FN_ALONE: usize = 5;
+const FN_BESIDE_STRING: usize = 3;
+/// A package with fewer strings than this can hardly be recognised by them.
+const FEW_STRINGS: usize = 8;
+/// With this many functions recorded, some would be expected where the package's code is.
+const FN_KNOWN: usize = 20;
+
+/// Whether the database shows the code is not release `v`: `v` lacks many more of the matching
+/// features than the best fit, or (a release too thinly recorded to judge) nothing of its major
+/// line fits while other releases fit almost fully.
+fn contradicts(f: &DbFit, fits: &[String], v: &str) -> bool {
+    let major = |v: &str| parse_version(v).map(|x| x.0);
+    f.matched >= 20
+        && !fits.is_empty()
+        && !fits.iter().any(|x| x == v)
+        && match f.lacks(v) {
+            Some(n) => n >= f.best + (f.matched / 5).max(10),
+            None => f.matched >= 40 && f.best * 20 <= f.matched && fits.iter().all(|x| major(x) != major(v)),
+        }
+}
+
+/// Versions the code itself states (not a banner) that the code's fit allows: two independent
+/// facts against another statement, such as an edited or stale banner over intact code.
+fn code_backed<'o>(obs: &'o [Observation], fits: &[String]) -> BTreeSet<&'o String> {
+    obs.iter()
+        .filter(|o| !matches!(o.detector, Detector::ReleaseDb | Detector::Banner) && o.candidates.len() == 1)
+        .map(|o| &o.candidates[0])
+        .filter(|s| fits.contains(s))
+        .collect()
+}
+
 /// Label tail of a version set on an object named after the library (`Sortable.version = …`):
 /// evidence that names the library itself.
 const SELF_NAMED: &str = "set on the library's object";
@@ -1021,6 +1120,9 @@ pub fn find(
             e.1.push(at as usize);
         }
     }
+    // How many of its strings the file has, and how many it has at all.
+    let string_hits: HashMap<usize, usize> = hits.iter().map(|(lib, (ids, _))| (*lib, ids.len())).collect();
+    let own_strings = |lib: usize| db.string_count[lib];
     let mut present: Vec<(usize, usize, Vec<usize>)> = hits
         .into_iter()
         .filter(|(lib, (ids, _))| {
@@ -1031,18 +1133,39 @@ pub fn find(
             // kinds also identifies the library: six message-like anchors, or ten anchors that
             // are a large share of its fingerprint.
             let messages = ids.iter().filter(|&&i| !db.identifier[i]).count();
-            let share = ids.len() * 100 >= (db.fps[*lib].anchors.len() + db.fps[*lib].literal_anchors.len()) * 45;
+            let share = ids.len() * 100 >= own_strings(*lib) * 45;
+            // Under ten strings of a small package that belong to single releases, with hardly any
+            // of its functions beside them, are mostly wording or code it shares with a package
+            // not indexed (right in 2 of 21 on real bundles with a published source map; with
+            // three strings most releases share, 22 of 37).
+            let functions = fn_hits.get(lib).map_or(0, |(hs, _)| hs.len());
+            let common = ids.iter().filter(|&&i| db.common[i]).count();
+            let unconfirmed = db.fps[*lib].source == "popular"
+                && ids.len() < 10
+                && common < 3
+                && db.fn_count[*lib] < FN_KNOWN
+                && functions < FN_BESIDE_STRING;
+            if unconfirmed {
+                return false;
+            }
             strict || messages >= 6 || (ids.len() >= 10 && share)
         })
         .map(|(lib, (ids, pos))| (lib, ids.len(), pos))
         .collect();
-    // A library is also present when enough of its function anchors occur (at least 4, and 30 %
-    // of them); function positions join a string-identified library's positions.
+    // Functions identify a library too: four that most of its releases share, when they are 30 %
+    // of those; otherwise three beside one of its strings, or five for a package with hardly any
+    // strings. Functions of single releases without one of a package's many strings are code it
+    // copied from another package, which is what is here (right in 16 of 64 on the same bundles).
+    // Function positions join a string-identified library's positions.
     let mut by_functions: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (lib, (hs, pos)) in fn_hits {
+        let common = hs.iter().filter(|h| db.fn_common.contains(h)).count();
+        let characteristic = common >= 4 && common * 10 >= db.fn_common_count[lib] * 3;
+        let beside_string = hs.len() >= FN_BESIDE_STRING && string_hits.contains_key(&lib);
+        let alone = hs.len() >= FN_ALONE && own_strings(lib) < FEW_STRINGS;
         if let Some(p) = present.iter_mut().find(|p| p.0 == lib) {
             p.2.extend(pos);
-        } else if hs.len() >= 4 && hs.len() * 10 >= db.fn_count[lib] * 3 {
+        } else if characteristic || beside_string || alone {
             by_functions.insert(lib);
             present.push((lib, hs.len(), pos));
         }
@@ -1198,9 +1321,12 @@ pub fn find(
     let extents: HashMap<usize, (usize, usize)> =
         present.iter().filter_map(|p| Some((p.0, (*p.2.first()?, *p.2.last()?)))).collect();
     let extent_of = |lib: usize| extents.get(&lib).copied();
+    // The bundler with more evidence than the library is no stray match (`@turf/turf` around one
+    // of its modules).
+    let amount: HashMap<usize, usize> = present.iter().map(|p| (p.0, p.1)).collect();
     let hollow = |lib: usize| {
         db.fps[lib].source != "curated" && span_of(lib).is_some_and(|(ca, cb)| {
-            db.contains[lib].iter().chain(REL.holds.get(&lib).into_iter().flatten()).any(|&b| extent_of(b).is_some_and(|(a, b2)| {
+            db.contains[lib].iter().chain(REL.holds(lib)).any(|&b| amount.get(&b) >= amount.get(&lib) && extent_of(b).is_some_and(|(a, b2)| {
                 let m = (b2 - a) / 20;
                 ca >= a.saturating_sub(m) && cb <= b2 + m
             }))
@@ -1208,9 +1334,26 @@ pub fn find(
     };
     // (A library inside the code of a detected package that includes it is reported as part of
     // that package: `nest`, once every finding has its evidence.)
-    let present: Vec<(usize, usize, Vec<usize>)> = present.into_iter().filter(|(lib, _, _)| !hollow(*lib)).collect();
+    // ... unless ten or more of its own strings are there: an anchor of it is never a string of a
+    // library it bundles, so a few may be stray but ten are its code (ECharts around zrender).
+    let present: Vec<(usize, usize, Vec<usize>)> =
+        present.into_iter().filter(|(lib, n, _)| !hollow(*lib) || (*n >= 10 && !by_functions.contains(lib))).collect();
     let inside = |lib: usize, p: usize| spans.iter().any(|&(l, a, b)| l == lib && a <= p && p <= b);
-    let foreign = |lib: usize, p: usize| !inside(lib, p) && spans.iter().any(|&(l, a, b)| l != lib && a <= p && p <= b);
+    // The code of a package that bundles the library is around it, not foreign to it: there, what
+    // is nearer to the package's own evidence than to the library's is the package's.
+    let evidence: HashMap<usize, Vec<usize>> = present.iter().map(|p| (p.0, p.2.clone())).collect();
+    let distance = |lib: usize, p: usize| {
+        let at = evidence.get(&lib)?;
+        let i = at.partition_point(|&x| x < p);
+        [i.checked_sub(1), Some(i)].into_iter().flatten().filter_map(|j| at.get(j)).map(|&x| x.abs_diff(p)).min()
+    };
+    let bundles = |l: usize, lib: usize| db.contains[l].contains(&lib) || REL.holds(l).contains(&lib);
+    let foreign = |lib: usize, p: usize| {
+        !inside(lib, p)
+            && spans.iter().any(|&(l, a, b)| {
+                l != lib && a <= p && p <= b && !(bundles(l, lib) && distance(lib, p).unwrap_or(usize::MAX) < distance(l, p).unwrap_or(usize::MAX))
+            })
+    };
     for (lib, n, positions) in present {
         let name = db.names[lib].clone();
         let fp = &db.fps[lib];
@@ -1272,7 +1415,7 @@ pub fn find(
         e.code_span = span_of(lib).or(e.code_span);
         e.identity = Some(if by_functions.contains(&lib) {
             e.basis.insert("function-fingerprint");
-            format!("function fingerprints ({n} of {})", db.fn_count[lib])
+            format!("function fingerprints ({n} unique to it)")
         } else {
             e.basis.insert("fingerprint");
             e.anchor_hits = n;
@@ -1540,8 +1683,8 @@ fn promote_lockstep(mut entries: BTreeMap<String, Entry>) -> BTreeMap<String, En
     let parts: Vec<(String, String)> = entries
         .keys()
         .filter_map(|n| {
-            let root = REL.part_of.get(n)?.clone();
-            let held = entries.keys().any(|y| *y != root && REL.part_of.get(y) != Some(&root) && holds(&entries, y, n));
+            let root = REL.part_of(n)?.to_string();
+            let held = entries.keys().any(|y| *y != root && REL.part_of(y) != Some(root.as_str()) && holds(&entries, y, n));
             (root != *n && !held).then(|| (n.clone(), root))
         })
         .collect();
@@ -1641,8 +1784,8 @@ fn holds(entries: &BTreeMap<String, Entry>, y: &String, x: &String) -> bool {
     // curated first, then by popularity rank; of two equally ranked packages (two curated
     // libraries sharing code, react and react-dom) neither holds the other
     let popularity = |n: &String| db.by_name.get(n).map_or(u32::MAX, |&i| if db.fps[i].source == "curated" { 0 } else { db.fps[i].rank.unwrap_or(u32::MAX - 1) });
-    let includes = |n: &str| REL.includes.get(n);
-    let carries = |n: &str| REL.carries.get(n);
+    let includes = |n: &str| REL.includes(n);
+    let carries = |n: &str| REL.carries(n);
     // the held one by where its code is (an anchor that also occurs past its code, lodash-es
     // strings after its last function, must not stretch it out of its holder); the holder by
     // all its evidence
@@ -2093,6 +2236,21 @@ fn library(name: String, e: Entry, policy: &Policy) -> Library {
     // (it lacks at least max(10, a fifth of the matched features) more): the file's claim and its
     // code disagree — a conflict, never a silent replacement. A release the database did not
     // index is judged by its indexed neighbours.
+    let fits: Vec<String> = obs.iter().find(|o| o.provenance == "version_db").map(|o| o.candidates.clone()).unwrap_or_default();
+    // Statements that disagree, of which the code backs exactly one and contradicts the others.
+    if let (fusion::Status::Conflict, Some(f)) = (d.status, &e.db_fit) {
+        let stated: BTreeSet<&String> =
+            obs.iter().filter(|o| o.detector != Detector::ReleaseDb && o.candidates.len() == 1).map(|o| &o.candidates[0]).collect();
+        if let [s] = code_backed(&obs, &fits).into_iter().collect::<Vec<_>>().as_slice() {
+            if stated.len() > 1 && stated.iter().all(|x| x == s || contradicts(f, &fits, x)) {
+                let others: Vec<&str> = stated.iter().filter(|x| *x != s).map(|x| x.as_str()).collect();
+                d.how = format!("stated in the code, which fits that release ({} matching features, {} missing); {} disagrees with the code", f.matched, f.best, others.join(", "));
+                d.candidates = std::iter::once(((*s).clone(), 2)).chain(others.iter().map(|o| (o.to_string(), 1))).map(|(version, groups)| fusion::Candidate { version, groups, support_permille: None }).collect();
+                d.version = Some((*s).clone());
+                d.status = fusion::Status::Exact;
+            }
+        }
+    }
     if let (fusion::Status::Exact, Some(f), Some(v)) = (d.status, &e.db_fit, d.version.clone()) {
         // (the database decided it, or the file is that release's published build byte for byte)
         let decided_by_db = obs.iter().any(|o| {
@@ -2103,6 +2261,24 @@ fn library(name: String, e: Entry, policy: &Policy) -> Library {
         // database's query holds both copies' code and cannot speak against either.
         let stated: BTreeSet<&String> =
             obs.iter().filter(|o| o.detector != Detector::ReleaseDb && o.candidates.len() == 1).map(|o| &o.candidates[0]).collect();
+        // The code can outvote a statement (`contradicts`, `code_backed`).
+        let contradicted = !decided_by_db && contradicts(f, &fits, &v);
+        let in_code: BTreeSet<&String> = code_backed(&obs, &fits).into_iter().filter(|s| **s != v).collect();
+        if let (true, 1, Some(s)) = (contradicted, in_code.len(), in_code.iter().next()) {
+            let by = obs.iter().find(|o| o.candidates.len() == 1 && o.candidates[0] == **s).map(|o| o.label.clone()).unwrap_or_default();
+            d.how = format!("{by}, and its code fits that release ({matched} matching features, {best} missing); {v} ({}) disagrees with the code", d.how);
+            d.version = Some((*s).clone());
+            let mut cands = vec![fusion::Candidate { version: (*s).clone(), groups: 2, support_permille: None }];
+            cands.push(fusion::Candidate { version: v.clone(), groups: 1, support_permille: None });
+            d.candidates = cands;
+        } else if contradicted && stated.len() <= 1 && f.lacks(&v).is_none() {
+            d.how = format!("conflicting evidence: {v} ({}) but its code fits {} ({matched} matching features, {best} missing)", d.how, fits.join(" | "));
+            d.status = fusion::Status::Conflict;
+            d.version = None;
+            let mut cands = vec![fusion::Candidate { version: v.clone(), groups: 1, support_permille: None }];
+            cands.extend(fits.iter().map(|f| fusion::Candidate { version: f.clone(), groups: 1, support_permille: None }));
+            d.candidates = cands;
+        } else
         // only a release with enough recorded features can contradict, on enough evidence
         if let Some(fx) = f.lacks(&v).filter(|_| !decided_by_db && matched >= 20 && stated.len() <= 1) {
             if fx >= best + (matched / 5).max(10) {

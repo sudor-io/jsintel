@@ -19,7 +19,8 @@ Debian (`wamerican`). Only bigram statistics are shipped, not the word list. Not
 
 ### Library fingerprints, relations and version patterns (`crates/jsintel-analyze/data/libfp.json`, `librel.json`, `libver.json`)
 Built by `tools/libfp/` from published npm packages, downloaded from the npm registry or jsDelivr. The files hold
-short identifying string literals, version keys, package names and version numbers taken from those packages.
+short identifying string literals, hashes of function shapes, version keys, package names and version numbers taken from
+those packages (the packages are chosen by popularity: jsDelivr hits and npm downloads).
 `libver.json` holds, per package, the short text that precedes the package's own version string in its published
 builds (`tools/libfp/libver.py`). They do not hold the packages' code. Each package remains under its own licence,
 listed in its npm metadata.

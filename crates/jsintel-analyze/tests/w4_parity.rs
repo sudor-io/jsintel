@@ -92,3 +92,53 @@ fn per_visit_values_are_not_generic_keys() {
     let src = format!("var cfg = {{ mapsKey: \"{w}\" }};\n");
     assert!(secrets(&src).iter().any(|(k, _, _)| k == "generic_api_key"), "{:?}", secrets(&src));
 }
+
+fn uuid(seed: u64) -> String {
+    let h = chars(seed, 32, HEX);
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+#[test]
+fn build_tool_prefixes_are_not_part_of_a_name() {
+    let (id, key) = (uuid(60), chars(61, 36, ALNUM));
+    for (src, v) in [
+        (format!("var env = {{ REACT_APP_AUTH_CLIENT_ID: \"{id}\" }};\n"), &id),
+        (format!("var env = {{ NEXT_PUBLIC_MAPS_KEY: \"{key}\" }};\n"), &key),
+        (format!("var env = {{ VITE_SEARCH_KEY: \"{key}\" }};\n"), &key),
+    ] {
+        assert!(secrets(&src).iter().any(|(_, _, x)| x == v), "{src}: {:?}", secrets(&src));
+    }
+    // the words still count inside a name of its own
+    let src = format!("var o = {{ reactKey: \"{key}\", publicKey: \"{key}\" }};\n");
+    assert!(!secrets(&src).iter().any(|(k, _, _)| k == "generic_api_key"), "{:?}", secrets(&src));
+}
+
+#[test]
+fn a_compiled_class_field_names_its_value() {
+    let id = uuid(62);
+    for src in [format!("function f(e){{(0,l.A)(e,\"authClientId\",\"{id}\")}}\n"), format!("_defineProperty(this, \"authClientId\", \"{id}\");\n")] {
+        assert!(secrets(&src).iter().any(|(_, _, v)| *v == id), "{src}: {:?}", secrets(&src));
+    }
+}
+
+#[test]
+fn an_sdk_start_token_is_a_lead_and_a_bare_token_id_is_not() {
+    let id = uuid(63);
+    assert!(secrets(&format!("sdk.init({{ token: \"{id}\" }});\n")).iter().any(|(_, _, v)| *v == id));
+    assert!(secrets(&format!("var row = {{ token: \"{id}\" }};\n")).is_empty());
+}
+
+#[test]
+fn a_short_password_needs_a_login_beside_it() {
+    let pw = "7bqb2";
+    let found = secrets(&format!("var configs = {{'username':'svc_user','password':'{pw}','server':'1'}};\n"));
+    assert!(found.iter().any(|(k, _, v)| k == "password_literal" && v == pw), "{found:?}");
+    assert!(secrets(&format!("var labels = {{'title':'a','password':'{pw}'}};\n")).is_empty());
+}
+
+#[test]
+fn an_rsa_public_key_is_public() {
+    let key = format!("{}{}", concat!("MIIBIjANBgkqhkiG9w0", "BAQEFAAOCAQ8A"), chars(64, 360, ALNUM));
+    let found = secrets(&format!("var manifest = {{ key: \"{key}\" }};\n"));
+    assert!(found.iter().any(|(k, c, _)| k == "rsa_public_key" && *c == SecretClass::Public), "{found:?}");
+}

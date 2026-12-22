@@ -49,6 +49,7 @@ Source: the provider documentation a format was written from (formats added from
 | `launchdarkly_sdk_key` | sensitive |  | <https://launchdarkly.com/docs/home/account/environment/keys> |
 | `launchdarkly_mobile_key` | unknown | LaunchDarkly mobile key: meant for mobile apps; in web code check which environment it opens | <https://launchdarkly.com/docs/home/account/environment/keys> |
 | `grafana_service_account_token` | sensitive |  | <https://grafana.com/docs/grafana/latest/administration/service-accounts/migrate-api-keys/> |
+| `rsa_public_key` | public | RSA public key: public by definition | <https://www.rfc-editor.org/rfc/rfc5280> |
 | `mpulse_api_key` | public | Akamai mPulse API key: public by design (in every page's beacon loader) | <https://techdocs.akamai.com/mpulse-boomerang/docs/implementation> |
 | `sentry_user_token` | sensitive |  | <https://docs.sentry.io/security-legal-pii/security/token-formats/> |
 | `sentry_org_token` | sensitive |  | <https://docs.sentry.io/security-legal-pii/security/token-formats/> |

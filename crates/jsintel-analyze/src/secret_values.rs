@@ -47,7 +47,7 @@ static ANY_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:AKIA|ASIA|ABIA
 /// A name that says something a rule can use (credential words, providers, connection strings).
 /// A plain literal under any other name adds nothing to what the raw text already shows.
 static TELLING_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)key|token|secret|pass|pwd|auth|cred|bearer|webhook|dsn|sid|private|signing|session|salt|cert|conn|database|smtp|mongo|redis|postgres|mysql|twilio|stripe|aws|datadog|discord|telegram|slack|github|gitlab|sendgrid|mailgun|openai|anthropic|supabase|firebase|google|azure|algolia|sentry|mapbox|shopify|npm|heroku|dd_api|dd_app").unwrap()
+    Regex::new(r"(?i)key|token|secret|client_?id|app(?:lication)?_?id|pass|pwd|auth|cred|bearer|webhook|dsn|sid|private|signing|session|salt|cert|conn|database|smtp|mongo|redis|postgres|mysql|twilio|stripe|aws|datadog|discord|telegram|slack|github|gitlab|sendgrid|mailgun|openai|anthropic|supabase|firebase|google|azure|algolia|sentry|mapbox|shopify|npm|heroku|dd_api|dd_app").unwrap()
 });
 
 /// An evaluated value: a string, a list, or a number. Evaluation is pure and bounded (list and
@@ -936,6 +936,17 @@ impl<'a> Visit<'a> for Collector<'_, '_> {
             }
             // values passed to a local function or constructor are named after its parameters
             callee => {
+                // `_defineProperty(this, "clientId", "…")` (class fields as Babel and TypeScript
+                // compile them, minified to `(0,l.A)(e,"clientId","…")`): a target, then a name
+                // and its value.
+                if let [Some(target), Some(Expression::StringLiteral(n)), Some(v)] =
+                    [0, 1, 2].map(|i| it.arguments.get(i).and_then(|a| a.as_expression()).map(unwrap))
+                {
+                    let target = matches!(target, Expression::Identifier(_) | Expression::ThisExpression(_) | Expression::StaticMemberExpression(_));
+                    if target && it.arguments.len() == 3 {
+                        self.push("", n.value.as_str(), v);
+                    }
+                }
                 let simple = match callee {
                     Expression::Identifier(id) => id.name.as_str(),
                     Expression::StaticMemberExpression(m) => m.property.name.as_str(),

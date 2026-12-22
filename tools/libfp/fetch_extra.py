@@ -2,7 +2,7 @@
 """More published builds per package, for learned version patterns, build hashes and single-package fingerprints.
 
 Usage:
-  fetch_extra.py PACKAGES.json CACHE_DIR [--releases N] [--exclude PAIRS.json] [--workers W] [--dist]
+  fetch_extra.py PACKAGES.json CACHE_DIR [--releases N] [--exclude PAIRS.json] [--workers W] [--dist] [--no-esm]
 
 PACKAGES.json: a JSON list of npm package names. Per package: N (default 12) stable npm releases at evenly spaced
 points of its release history up to the latest tag (the same fixed rule as `popular.py fetch`, with more points),
@@ -43,6 +43,22 @@ def fetch_dist(cache, name, ver):
     return best
 
 
+def fetch_plain(cache, name, ver):
+    """The default file only."""
+    d = cache / popular.slug(name) / ver
+    if (d / "done").exists():
+        return json.loads((d / "done").read_text())
+    d.mkdir(parents=True, exist_ok=True)
+    data, ctype = popular.get(f"https://cdn.jsdelivr.net/npm/{name}@{ver}", attempts=3)
+    got = {}
+    if data and any(t in ctype for t in popular.JS_TYPES) and len(data) <= popular.MAX_BYTES:
+        import gzip
+        (d / "default.js.gz").write_bytes(gzip.compress(data, 6))
+        got["default"] = len(data)
+    (d / "done").write_text(json.dumps(got))
+    return got
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("packages")
@@ -51,6 +67,7 @@ def main():
     ap.add_argument("--exclude")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--dist", action="store_true")
+    ap.add_argument("--no-esm", action="store_true", help="skip the +esm bundle, which jsDelivr builds on request (slow)")
     a = ap.parse_args()
     names = json.load(open(a.packages))
     exclude = {tuple(x) for x in json.load(open(a.exclude))} if a.exclude else set()
@@ -76,7 +93,7 @@ def main():
 
     def one(job):
         try:
-            got = popular.fetch_release(cache, *job)
+            got = fetch_plain(cache, *job) if a.no_esm else popular.fetch_release(cache, *job)
             if a.dist:
                 got = {**got, "dist": fetch_dist(cache, *job)}
             return job, got, None

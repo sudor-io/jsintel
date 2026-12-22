@@ -43,7 +43,7 @@ the user with the provider's exports. The result for a file never depends on the
 
 ## Libraries
 
-Identity: string anchors and function fingerprints for ~3 300 npm packages (`data/libfp.json`, built by
+Identity: string anchors and function fingerprints for ~6 500 npm packages (`data/libfp.json`, built by
 `tools/libfp/`), banners, source-map paths; relations (`data/librel.json`) put bundled dependencies under the package
 that includes them. Each identity has a measured confidence tier (`identity_confidence`).
 
