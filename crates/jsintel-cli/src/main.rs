@@ -121,7 +121,7 @@ enum MinConf {
 /// With `--diff OLD.jsonl`, only the changes against that earlier run are printed:
 /// `jsintel --diff monday.jsonl https://app.example.com/` (exit code 3 = changes).
 #[derive(Parser)]
-#[command(name = "jsintel", version, before_help = style::LOGO_PLAIN)]
+#[command(name = "jsintel", version, before_help = style::help_logo())]
 struct Cli {
     /// Files, directories, "-" for stdin, or http(s):// URLs to crawl.
     #[arg(required = true)]

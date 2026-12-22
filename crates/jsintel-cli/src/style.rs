@@ -8,7 +8,7 @@
 use std::fmt;
 use std::io::{self, Write};
 
-use anstyle::{AnsiColor, Color, Style};
+use anstyle::{Ansi256Color, AnsiColor, Color, RgbColor, Style};
 use jsintel_core::{Confidence, SecretClass};
 
 const fn fg(c: AnsiColor) -> Style {
@@ -27,7 +27,6 @@ pub const SKIPPED: Style = fg(AnsiColor::Yellow);
 pub const ADDED: Style = fg(AnsiColor::Green).bold();
 pub const REMOVED: Style = fg(AnsiColor::Red).bold();
 pub const CHANGED: Style = fg(AnsiColor::Yellow).bold();
-const LOGO: Style = fg(AnsiColor::Cyan).bold();
 
 /// `text` wrapped in `style` (start sequence, text, reset).
 pub struct Painted<T>(pub Style, pub T);
@@ -74,40 +73,78 @@ pub fn secret(c: SecretClass) -> Style {
     }
 }
 
-const LOGO_LINES: [&str; 6] = [
-    r"   _         _           _            _",
-    r"  (_)  ___  (_)  _ __   | |_    ___  | |",
-    r"  | | / __| | | | '_ \  | __|  / _ \ | |",
-    r"  | | \__ \ | | | | | | | |_  |  __/ | |",
-    r" _/ | |___/ |_| |_| |_|  \__|  \___| |_|",
-    r"|__/",
+/// The JSIntel logo in quadrant block characters: braces around a graph, then the name.
+const LOGO_LINES: [&str; 11] = [
+    "   ▗▟███▌      ▐███▙▖",
+    "  ▗███▀▀▘      ▝▀▀███▖         ▄▄▄   ▄▄▄▄▄▄▄▄ ▄▄▄                          ▗▄▄",
+    "  ▐██▌       ▟██▙ ▐██▌         ███ ▟█████████ ███           ▄▄▄            ▐██",
+    "  ▐██▌    ▄█▀▝▀▀▘ ▐██▌         ███ ███▖       ███ ▄▄▄▄▄▄▄  ▄███▄▄  ▗▄▄▄▄▄  ▐██",
+    "▄▄██▛▄███▄▘   ▗▄▄▖ ▜██▄▄       ███ ▜████▙▄▖   ███ ████████▖██████▗████████▙▐██",
+    "███▙▖█████▀▀▀▀▜██▛ ▗▟███       ███   ▀▀█████▄ ███ ███  ▐██▌ ███  ▐██▌   ███▐██",
+    "  ▜██▖▀▀▀ ▙▄      ▗██▛         ███       ▝███ ███ ███  ▐██▌ ███  ▐█████████▐██",
+    "  ▐██▌     ▀▀▟██▙ ▐██▌    ▄▄▄▄▟███ ▄▄▄▄▄▄▄███ ███ ███  ▐██▌ ███▄▄▐██▙▄▄▄▄▄▖▐██",
+    "  ▐██▙       ▝▀▀▘ ▟██▌    ██████▛▘ ████████▀▘ ███ ███  ▐██▌ ▝▜███ ▀▜██████▌▐██",
+    "   ▜████▌      ▐████▛",
+    "    ▝▀▀▀▘      ▝▀▀▀▘",
 ];
 
-/// The logo as plain text, for `--help`.
-pub const LOGO_PLAIN: &str = concat!(
-    r"   _         _           _            _", "\n",
-    r"  (_)  ___  (_)  _ __   | |_    ___  | |", "\n",
-    r"  | | / __| | | | '_ \  | __|  / _ \ | |", "\n",
-    r"  | | \__ \ | | | | | | | |_  |  __/ | |", "\n",
-    r" _/ | |___/ |_| |_| |_|  \__|  \___| |_|", "\n",
-    r"|__/   static JavaScript attack-surface analysis",
-);
+/// The orange parts of each logo row, as character columns (end exclusive); the rest is the text colour.
+const LOGO_ORANGE: [&[(usize, usize)]; 11] = [
+    &[],
+    &[(31, 45)],
+    &[(13, 17), (31, 45)],
+    &[(13, 17), (31, 39)],
+    &[(5, 10), (14, 18), (31, 43)],
+    &[(5, 10), (14, 18), (31, 45)],
+    &[(6, 9), (31, 45)],
+    &[(13, 17), (26, 45)],
+    &[(13, 17), (26, 45)],
+    &[],
+    &[],
+];
+
+const TAGLINE: &str = "static JavaScript attack-surface analysis";
+
+/// The logo's orange (`#E88E03`), or the nearest of the 256 palette colours where the
+/// terminal does not announce 24-bit colour.
+fn orange() -> Style {
+    let truecolor = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
+    let c = if truecolor { Color::Rgb(RgbColor(232, 142, 3)) } else { Color::Ansi256(Ansi256Color(172)) };
+    Style::new().fg_color(Some(c))
+}
+
+/// The logo, one line per row. What is black in the original keeps the terminal's own text
+/// colour, so it reads on dark and light backgrounds.
+fn write_logo(w: &mut impl fmt::Write, orange: Style) -> fmt::Result {
+    for (line, spans) in LOGO_LINES.iter().zip(LOGO_ORANGE) {
+        for (i, c) in line.chars().enumerate() {
+            if spans.iter().any(|s| s.0 == i) {
+                write!(w, "{orange}")?;
+            }
+            w.write_char(c)?;
+            if spans.iter().any(|s| s.1 == i + 1) {
+                write!(w, "{orange:#}")?;
+            }
+        }
+        writeln!(w)?;
+    }
+    Ok(())
+}
+
+/// The logo and tagline above `--help` (clap drops the colours when they are not wanted).
+pub fn help_logo() -> String {
+    let mut s = String::new();
+    let _ = write_logo(&mut s, orange());
+    s + "\n  " + TAGLINE
+}
 
 /// Start-up banner (written to stderr, only when stderr is a terminal).
 pub fn banner(w: &mut impl Write) -> io::Result<()> {
-    let (last, rest) = LOGO_LINES.split_last().expect("logo");
-    writeln!(w)?;
-    for line in rest {
-        writeln!(w, "{}", paint(LOGO, line))?;
-    }
-    writeln!(
-        w,
-        "{}   {} {}",
-        paint(LOGO, last),
-        paint(BOLD, "static JavaScript attack-surface analysis"),
-        paint(DIM, concat!("v", env!("CARGO_PKG_VERSION")))
-    )?;
-    writeln!(w, "{}", paint(DIM, "       use only on targets you are authorised to test"))?;
+    let mut logo = String::new();
+    write_logo(&mut logo, orange()).map_err(io::Error::other)?;
+    writeln!(w, "\n{logo}")?;
+    writeln!(w, "  {} {}", paint(BOLD, TAGLINE), paint(DIM, concat!("v", env!("CARGO_PKG_VERSION"))))?;
+    writeln!(w, "  {}", paint(DIM, "use only on targets you are authorised to test"))?;
     writeln!(w)
 }
 
@@ -131,7 +168,7 @@ mod tests {
         let mut out = Vec::new();
         banner(&mut out).unwrap();
         let plain = strip(&String::from_utf8(out).unwrap());
-        for line in &LOGO_LINES[..5] {
+        for line in LOGO_LINES {
             assert!(plain.contains(line));
         }
         assert!(plain.contains(concat!("v", env!("CARGO_PKG_VERSION"))));
@@ -139,9 +176,19 @@ mod tests {
     }
 
     #[test]
-    fn plain_logo_matches_the_banner_logo() {
-        for (a, b) in LOGO_PLAIN.lines().zip(LOGO_LINES.iter()) {
-            assert!(a.starts_with(b));
+    fn help_logo_strips_to_the_plain_logo() {
+        let help = help_logo();
+        assert!(help.contains('\u{1b}'));
+        assert_eq!(strip(&help), format!("{}\n\n  {TAGLINE}", LOGO_LINES.join("\n")));
+    }
+
+    #[test]
+    fn orange_spans_start_and_end_on_drawn_cells() {
+        for (line, spans) in LOGO_LINES.iter().zip(LOGO_ORANGE) {
+            let cells: Vec<char> = line.chars().collect();
+            for &(a, b) in spans {
+                assert!(a < b && cells[a] != ' ' && cells[b - 1] != ' ', "{a}..{b} in {line}");
+            }
         }
     }
 }

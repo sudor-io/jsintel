@@ -33,13 +33,20 @@ export JSINTEL_LIB_DB=$PWD/jsintel-versions-v2.vdb   # or pass --lib-db PATH
 `jsintel samples/` in a terminal (colours not shown here):
 
 ```text
-   _         _           _            _
-  (_)  ___  (_)  _ __   | |_    ___  | |
-  | | / __| | | | '_ \  | __|  / _ \ | |
-  | | \__ \ | | | | | | | |_  |  __/ | |
- _/ | |___/ |_| |_| |_|  \__|  \___| |_|
-|__/   static JavaScript attack-surface analysis v0.2.0
-       use only on targets you are authorised to test
+   ▗▟███▌      ▐███▙▖
+  ▗███▀▀▘      ▝▀▀███▖         ▄▄▄   ▄▄▄▄▄▄▄▄ ▄▄▄                          ▗▄▄
+  ▐██▌       ▟██▙ ▐██▌         ███ ▟█████████ ███           ▄▄▄            ▐██
+  ▐██▌    ▄█▀▝▀▀▘ ▐██▌         ███ ███▖       ███ ▄▄▄▄▄▄▄  ▄███▄▄  ▗▄▄▄▄▄  ▐██
+▄▄██▛▄███▄▘   ▗▄▄▖ ▜██▄▄       ███ ▜████▙▄▖   ███ ████████▖██████▗████████▙▐██
+███▙▖█████▀▀▀▀▜██▛ ▗▟███       ███   ▀▀█████▄ ███ ███  ▐██▌ ███  ▐██▌   ███▐██
+  ▜██▖▀▀▀ ▙▄      ▗██▛         ███       ▝███ ███ ███  ▐██▌ ███  ▐█████████▐██
+  ▐██▌     ▀▀▟██▙ ▐██▌    ▄▄▄▄▟███ ▄▄▄▄▄▄▄███ ███ ███  ▐██▌ ███▄▄▐██▙▄▄▄▄▄▖▐██
+  ▐██▙       ▝▀▀▘ ▟██▌    ██████▛▘ ████████▀▘ ███ ███  ▐██▌ ▝▜███ ▀▜██████▌▐██
+   ▜████▌      ▐████▛
+    ▝▀▀▀▘      ▝▀▀▀▘
+
+  static JavaScript attack-surface analysis v0.2.0
+  use only on targets you are authorised to test
 
 == samples/app.js  (1722 bytes, 0 parse errors)
   [low ] ?       https://api.shop-example.com   (string @2:17)
