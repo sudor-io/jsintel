@@ -1553,6 +1553,185 @@ fn html_attr_urls(text: &str) -> Vec<(String, Option<String>)> {
     out
 }
 
+/// Attributes with optional quotes, for whole HTML documents (`<a href=/x>` is valid HTML).
+static DOC_ATTR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"(?i)(?:^|\s)([a-z][a-z0-9:_.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#).unwrap()
+});
+/// Parts of a document whose text is not markup: script and style bodies, comments.
+static NOT_MARKUP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?is)<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>|<!--.*?-->").unwrap()
+});
+/// `<meta http-equiv="refresh" content="0; url=/next">`
+static REFRESH_URL: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)^\s*\d*\s*[;,]?\s*url\s*=\s*['"]?([^'"\s]+)"#).unwrap());
+
+/// Standard HTML character references and an encoded slash, as a browser reads an attribute.
+fn decode_attr(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut rest = v;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let end = tail.find(';').filter(|&e| e <= 10);
+        let decoded = end.and_then(|e| {
+            let ent = &tail[1..e];
+            let ch = match ent {
+                "amp" => Some('&'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "sol" => Some('/'),
+                "colon" => Some(':'),
+                "quest" => Some('?'),
+                "equals" => Some('='),
+                _ if ent.starts_with("#x") || ent.starts_with("#X") => u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32),
+                _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
+                _ => None,
+            }?;
+            Some((ch, e + 1))
+        });
+        match decoded {
+            Some((ch, len)) => {
+                out.push(ch);
+                rest = &tail[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("%2f", "/").replace("%2F", "/").trim().to_string()
+}
+
+/// A static file by its extension (query and fragment removed): images, fonts, styles, scripts,
+/// media, documents and archives are fetched, not called.
+fn static_asset(lower_url: &str) -> bool {
+    let path = lower_url.split(['?', '#']).next().unwrap_or("");
+    let last = path.rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = last.rsplit_once('.') else { return false };
+    matches!(
+        ext,
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "avif" | "ico" | "bmp" | "tif" | "tiff" | "css" | "js" | "mjs" | "map"
+            | "woff" | "woff2" | "ttf" | "otf" | "eot" | "mp4" | "webm" | "mov" | "m4v" | "mp3" | "ogg" | "wav" | "m4a" | "pdf"
+            | "zip" | "gz" | "tgz" | "rar" | "7z" | "dmg" | "exe" | "msi" | "apk" | "doc" | "docx" | "xls" | "xlsx" | "ppt"
+            | "pptx" | "csv" | "txt" | "xml" | "rss" | "atom" | "vtt" | "srt"
+    )
+}
+
+/// An absolute URL whose path says it is an API, not a page: `/api/`, `/graphql`, `/rest/`,
+/// `/ajax/`, `/rpc`, `/oauth`, a version segment (`/v2/`), a `.json` resource.
+fn api_like(lower_url: &str) -> bool {
+    let after_scheme = lower_url.split_once("//").map_or(lower_url, |(_, r)| r);
+    let path = after_scheme.split_once('/').map_or("", |(_, p)| p);
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let segs: Vec<&str> = path.split('/').collect();
+    segs.iter().any(|s| {
+        matches!(*s, "api" | "apis" | "graphql" | "rest" | "ajax" | "rpc" | "oauth" | "oauth2" | "wp-json" | "services")
+            || (s.len() >= 2 && s.len() <= 3 && s.starts_with('v') && s[1..].bytes().all(|b| b.is_ascii_digit()))
+    }) || path.ends_with(".json")
+}
+
+/// Endpoints named by the markup of an HTML document (`source: "html-attribute"`): links, form
+/// actions, `hx-*` requests, `data-*url*` attributes, `srcset`, a meta refresh. Script and style
+/// bodies and comments are not markup. The same filters as for any string apply: static assets,
+/// `mailto:`, `javascript:` and fragments are not endpoints. Without a method, only root-relative
+/// paths (medium) and absolute URLs whose path says API (low) are kept; a form or `hx-*` verb gives
+/// the method. Offsets are the document's own, for `lines`.
+pub fn html_document_endpoints(html: &str, lines: &LineIndex) -> Vec<Endpoint> {
+    let mut masked: Vec<u8> = html.as_bytes().to_vec();
+    for m in NOT_MARKUP.find_iter(html) {
+        for b in &mut masked[m.start()..m.end()] {
+            if *b != b'\n' {
+                *b = b' ';
+            }
+        }
+    }
+    let masked = String::from_utf8_lossy(&masked).into_owned();
+    let mut out: Vec<Endpoint> = Vec::new();
+    for tag in HTML_TAG.captures_iter(&masked) {
+        let name = tag[1].to_ascii_lowercase();
+        let attrs_m = tag.get(2).unwrap();
+        // (name, decoded value, offset of the value)
+        let attrs: Vec<(String, String, usize)> = DOC_ATTR
+            .captures_iter(attrs_m.as_str())
+            .filter_map(|c| {
+                let v = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4))?;
+                Some((c[1].to_ascii_lowercase(), decode_attr(&html[attrs_m.start() + v.start()..attrs_m.start() + v.end()]), attrs_m.start() + v.start()))
+            })
+            .collect();
+        let get = |k: &str| attrs.iter().find(|(n, _, _)| n == k).map(|(_, v, _)| v.as_str());
+        let form_method = get("method").map(str::to_ascii_uppercase);
+        let refresh = name == "meta" && get("http-equiv").is_some_and(|h| h.eq_ignore_ascii_case("refresh"));
+        for (k, v, at) in &attrs {
+            let mut values: Vec<String> = Vec::new();
+            let method: Option<String> = match k.as_str() {
+                "action" | "formaction" if name == "form" || k == "formaction" => {
+                    Some(form_method.clone().filter(|m| matches!(m.as_str(), "GET" | "POST")).unwrap_or_else(|| "GET".into()))
+                }
+                "hx-get" | "data-hx-get" => Some("GET".into()),
+                "hx-post" | "data-hx-post" => Some("POST".into()),
+                "hx-put" | "data-hx-put" => Some("PUT".into()),
+                "hx-patch" | "data-hx-patch" => Some("PATCH".into()),
+                "hx-delete" | "data-hx-delete" => Some("DELETE".into()),
+                "href" | "src" | "action" | "formaction" | "poster" | "cite" | "background" => None,
+                "srcset" | "data-srcset" => {
+                    values = v.split(',').filter_map(|c| c.split_whitespace().next()).map(str::to_string).collect();
+                    None
+                }
+                "content" if refresh => {
+                    values = REFRESH_URL.captures(v).map(|c| c[1].to_string()).into_iter().collect();
+                    None
+                }
+                d if d.starts_with("data-") && ["url", "href", "src", "endpoint", "action", "api", "link"].iter().any(|w| d.contains(w)) => None,
+                _ => continue,
+            };
+            if values.is_empty() {
+                values.push(v.clone());
+            }
+            for v in values {
+                // the fragment names a place in the page, not another endpoint
+                let v = v.split('#').next().unwrap_or("").to_string();
+                let lower = v.to_ascii_lowercase();
+                if v.is_empty() || ["javascript:", "data:", "mailto:", "tel:", "about:", "blob:", "sms:"].iter().any(|p| lower.starts_with(p)) {
+                    continue;
+                }
+                let absolute = lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("//");
+                if method.is_none() {
+                    // Measured on the real-world corpus (non-sealed, h3 labels): attribute links that
+                    // are real endpoints are root-relative paths of the page's own site; relative
+                    // strings were noise, and absolute links mostly lead to other sites' pages or
+                    // assets. An absolute URL is kept only when its path says API.
+                    if absolute && !api_like(&lower) {
+                        continue;
+                    }
+                    if !absolute && !v.starts_with('/') {
+                        continue;
+                    }
+                    if static_asset(&lower) || is_script_ref(&v) || !(looks_like_endpoint(&v) || relative_rest(&v, false)) {
+                        continue;
+                    }
+                }
+                let confidence = if method.is_some() || !absolute { Confidence::Medium } else { Confidence::Low };
+                out.push(Endpoint {
+                    method: method.clone(),
+                    query_params: dedup(query_keys(&v)),
+                    url: v,
+                    kind: EndpointKind::Http,
+                    source: "html-attribute".into(),
+                    confidence,
+                    body_params: vec![],
+                    headers: vec![],
+                    location: lines.locate(*at as u32),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// axios-style URL join: absolute paths win, otherwise exactly one slash between.
 pub fn join(base: Tpl, path: Tpl) -> Tpl {
     let path_str = path.render();

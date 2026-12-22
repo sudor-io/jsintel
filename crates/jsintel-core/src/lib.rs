@@ -265,9 +265,10 @@ pub struct VersionCandidate {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct VersionEvidence {
     /// banner, ast_constant, revision_constant, version_phrase, version_assignment,
-    /// nearest_literal, release_db.
+    /// nearest_literal, release_db, build_hash, learned_pattern.
     pub detector: String,
-    /// explicit_comment, explicit_code, explicit_text, proximity, database.
+    /// explicit_comment, explicit_code, explicit_text, explicit_learned, proximity, database,
+    /// exact_build.
     pub family: String,
     /// `candidate` (one version) or `ambiguous` (several, e.g. a database tie).
     pub status: String,

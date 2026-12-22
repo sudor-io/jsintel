@@ -1,5 +1,48 @@
 # Changelog
 
+## Unreleased (0.3.0 development)
+
+Upgrading from 0.2.0:
+- **Secret kind renamed:** `high_entropy_string` is now `generic_api_key` (same role: a random-looking value under a
+  key-like name, unknown class, low confidence). It also covers `…token`/`…secret` names the credential-name rule
+  does not take and client/application ids. Consumers that match the old name should match both.
+- **Text output:** an unknown, low-confidence secret is labelled `[unknown, low confidence: verify]`. It is still
+  shown; JSON/JSONL are unchanged.
+- **Version database v5** (`versions-v5.vdb`): adds whole-file build hashes (33 319 releases) under a reserved index
+  entry, and an `ember-source` shard. 0.2 engines read it and ignore the hashes.
+
+Libraries:
+- A file that is a published release build byte for byte (as served, or normalised: BOM, CRLF, jsDelivr header,
+  source-map comment) gets that exact version (`build_hash`, identity `high`); builds several releases share stay a
+  tie.
+- Version patterns learned from each library's own published builds (`data/libver.json`, 365 libraries; a pattern
+  never misreads any recorded release and no other library uses it), and a
+  file name or URL naming the library and its version (`jquery-3.5.1.min.js`, `/npm/x@1.2.3/`): `learned_pattern`.
+- An application release identifier (`SENTRY_RELEASE`, `release`, `buildId`, `appVersion`), a commit hash or an
+  unusual pre-release tag is never taken as a library version from nearby code (fixes S8-1).
+
+- Fingerprints: ECharts refreshed from 13 releases (its builds were missed), Ember (`ember-source`) added.
+
+Secrets:
+- New provider formats, each written from the provider's documentation (linked in `docs/secret-rules.md`): Doppler,
+  Dynatrace, New Relic user and ingest keys, LaunchDarkly SDK and mobile keys, Grafana service-account tokens,
+  Akamai mPulse API keys (public).
+- A provider rule wins over a name-only rule for the same value in either layer (raw text and syntax tree).
+- More provider formats from the providers' documentation: Sentry user/org/service tokens, HashiCorp Vault tokens,
+  Contentful CMA tokens, Mailchimp API keys, Databricks tokens, Docker Hub tokens, Heroku OAuth tokens, PlanetScale
+  tokens and passwords, Square access tokens, Flutterwave secret keys, Replicate, Pulumi and Groq API keys; public:
+  Square application IDs, Flutterwave public keys, Razorpay key IDs, Adyen client keys, Braintree tokenization keys.
+- `generic_api_key` leaves per-visit values alone (form/post keys, anti-forgery and verification tokens, paging and
+  feedback tokens).
+
+Endpoints:
+- HTML documents: URLs in the markup (`href`, `src`, `action`/`formaction` with the form's method, `hx-*` verbs,
+  `srcset`, URL-named `data-*` attributes, meta refresh) are endpoints (`source: "html-attribute"`), on by default.
+  Character references and `%2F` are decoded; script/style bodies and comments are not markup; static assets,
+  `mailto:`, `javascript:` and fragments are left out (asset extensions are checked without the query string). Without
+  a method, only root-relative paths (medium) and absolute URLs whose path says API (`/api/`, `/graphql`, `/v2/`, …;
+  low) are kept: on the real-world corpus, relative strings and links to other sites were not endpoints.
+
 ## 0.2.0 — release candidate (not yet tagged)
 
 Upgrading from 0.1.0:

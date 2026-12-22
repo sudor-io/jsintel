@@ -451,6 +451,9 @@ fn run_text(
         }
         html_refs.extend(hs.external.into_iter().map(|url| ScriptRef { url, source: ScriptSource::HtmlTag }));
     }
+    // The document itself, for the endpoints its markup names (attributes); the analysed text is
+    // the masked copy, at the same offsets.
+    let html_doc: Option<&str> = matches!(plan.mask, Mask::Html).then_some(src);
     let measured = input::nesting(text);
     let depth = measured.brackets;
     info.nesting = Some(depth as u64);
@@ -666,6 +669,9 @@ fn run_text(
         i += 1;
         !drop.contains(&(i - 1))
     });
+    if let Some(html) = html_doc {
+        endpoints.extend(calls::html_document_endpoints(html, &lines));
+    }
     prof.mark("exports+merge-prep");
     let mut structure = structure::StructureVisitor::new(src);
     structure.visit_program(program);
@@ -677,7 +683,7 @@ fn run_text(
         prof.mark("graphql");
         report.dom_flows = dom::find_flows(program, &bindings, src, &lines);
         prof.mark("dom");
-        report.libraries = libs::find(program, src, &bindings, opts.lib_db.as_deref(), opts.version_db.as_deref(), &opts.lib_policy);
+        report.libraries = libs::find(file, program, src, &bindings, opts.lib_db.as_deref(), opts.version_db.as_deref(), &opts.lib_policy);
         write_evidence_dump(&report.file, &report.sha256);
     }
 
@@ -1024,7 +1030,7 @@ fn libraries_in(file: &str, src: &str, opts: &Options) -> Vec<jsintel_core::Libr
     let cx = tpl::Cx { scoping: &scoping, modules: &module_map };
     let table = ModuleTable::default();
     let bindings = bindings::Bindings::collect(program, cx, &table);
-    let found = libs::find(program, src, &bindings, opts.lib_db.as_deref(), opts.version_db.as_deref(), &opts.lib_policy);
+    let found = libs::find(file, program, src, &bindings, opts.lib_db.as_deref(), opts.version_db.as_deref(), &opts.lib_policy);
     write_evidence_dump(file, "");
     found
 }

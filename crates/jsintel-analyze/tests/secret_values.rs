@@ -135,7 +135,7 @@ fn runtime_obfuscation_is_evaluated() {
 #[test]
 fn weakly_named_values_need_random_material() {
     // a bare `key` (or a list of keys) holding random key material is reported, as unknown/low
-    let found = |src: &str| secrets(src).into_iter().find(|(k, _, _)| k == "high_entropy_string").map(|(_, v, c)| (v, c));
+    let found = |src: &str| secrets(src).into_iter().find(|(k, _, _)| k == "generic_api_key").map(|(_, v, c)| (v, c));
     assert_eq!(
         found(r#"const keyLines = ["pBgqfvXvpE92g5QYOvw4ClAL6FcS8oNxxCUEhOQ/miC="];"#),
         Some(("pBgqfvXvpE92g5QYOvw4ClAL6FcS8oNxxCUEhOQ/miC=".into(), SecretClass::Unknown))

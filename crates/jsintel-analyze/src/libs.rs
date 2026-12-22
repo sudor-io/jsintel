@@ -596,6 +596,112 @@ static VERSION_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?:([A-Za-z_$][\w$]*)(?:\.|\[["']))?([A-Za-z_$][\w$]*)["']?\]?\s*[:=]\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)["']"#).unwrap()
 });
 
+/// Version patterns learned from each library's own published builds (`data/libver.json`, built
+/// by `tools/libfp/libver.py`): the text right before the release's version, kept only when it
+/// reads the library's builds right and never precedes a version in another library's builds.
+struct LearnedPatterns {
+    ac: AhoCorasick,
+    /// pattern index → library index (`DB`)
+    owner: Vec<usize>,
+}
+
+static LEARNED: LazyLock<LearnedPatterns> = LazyLock::new(|| {
+    #[derive(Deserialize)]
+    struct File {
+        libraries: BTreeMap<String, Vec<String>>,
+    }
+    let f: File = serde_json::from_str(include_str!("../data/libver.json")).expect("libver.json");
+    let (mut pats, mut owner) = (Vec::new(), Vec::new());
+    for (name, ctxs) in f.libraries {
+        if let Some(&i) = DB.by_name.get(&name) {
+            for c in ctxs {
+                pats.push(c);
+                owner.push(i);
+            }
+        }
+    }
+    LearnedPatterns { ac: AhoCorasick::new(&pats).expect("learned patterns"), owner }
+});
+
+/// The version right after a learned context: optional `v`, x.y.z, optional pre-release, not
+/// followed by a letter or digit.
+static AFTER_CONTEXT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)").unwrap());
+
+fn version_after(src: &str, at: usize) -> Option<(String, usize)> {
+    let c = AFTER_CONTEXT.captures(src.get(at..)?)?;
+    let m = c.get(1)?;
+    let end = at + m.end();
+    if src.as_bytes().get(end).is_some_and(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((m.as_str().to_string(), at + m.start()))
+}
+
+/// A file name or URL that names the library and its version: `jquery-3.5.1.min.js`,
+/// `/npm/swiper@8.4.7/swiper-bundle.min.js`, `/ajax/libs/lodash.js/4.17.21/lodash.min.js`.
+/// Only the path's own text is read (the library is already identified by its code).
+fn version_in_path(file: &str, name: &str) -> Option<String> {
+    let path = file.to_ascii_lowercase().replace('\\', "/");
+    let base = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+    let mut stems = vec![base.clone()];
+    for s in [".js", "js", "-js"] {
+        if let Some(x) = base.strip_suffix(s).filter(|x| x.len() >= 3) {
+            stems.push(x.to_string());
+        }
+    }
+    for stem in stems.iter().filter(|s| s.len() >= 3) {
+        let re = Regex::new(&format!(
+            r"(?:^|[/_.@-]){}(?:\.js)?[-@/._]v?(\d+\.\d+\.\d+(?:-[0-9a-z]+(?:\.[0-9a-z]+)*)?)(?:[/._-]|$)",
+            regex::escape(stem)
+        ))
+        .ok()?;
+        let vs: BTreeSet<String> = re.captures_iter(&path).map(|c| c[1].to_string()).collect();
+        if vs.len() == 1 {
+            let v = vs.into_iter().next()?;
+            // `-min`, `-slim`, `-bundle` after the version name the file, not a pre-release
+            return Some(match v.split_once('-') {
+                Some((core, tag)) if !USUAL_PRERELEASE.iter().any(|u| tag.starts_with(u)) => core.to_string(),
+                _ => v,
+            });
+        }
+    }
+    None
+}
+
+/// Pre-release tags a library's own release may carry. Any other tag on a version found by
+/// proximity or a learned name is a build or deployment identifier.
+const USUAL_PRERELEASE: &[&str] = &["alpha", "beta", "rc", "next", "canary"];
+
+/// Why a version's pre-release part rules it out as a library release (None: it does not).
+fn odd_prerelease(v: &str) -> Option<&'static str> {
+    let (_, pre) = v.split('+').next()?.split_once('-')?;
+    let hashlike = |p: &str| {
+        p.len() >= 7 && p.bytes().all(|b| b.is_ascii_hexdigit()) && p.bytes().any(|b| b.is_ascii_digit()) && p.bytes().any(|b| b.is_ascii_alphabetic())
+    };
+    if pre.split('.').any(hashlike) {
+        return Some("carries a commit hash");
+    }
+    let tag: String = pre.split('.').next().unwrap_or("").chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    (!USUAL_PRERELEASE.contains(&tag.to_ascii_lowercase().as_str())).then_some("has a pre-release tag no library release uses")
+}
+
+/// An application's release identifier just before a version literal: `SENTRY_RELEASE={id:"…"}`,
+/// `release: "…"`, `buildId = "…"`, `appVersion: "…"`. Such a value names the deployment, never a
+/// library's version. `at` is the offset of the version text.
+static RELEASE_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:SENTRY_RELEASE|\brelease|\bbuild_?id|\bapp_?version)["'\]]?\s*[:=]\s*(?:\{\s*["']?id["']?\s*:\s*)?["']v?$"#).unwrap()
+});
+
+fn release_key_before(src: &str, at: usize) -> Option<&str> {
+    let mut start = at.saturating_sub(64);
+    while !src.is_char_boundary(start) {
+        start += 1;
+    }
+    let window = src.get(start..at)?;
+    RELEASE_KEY.find(window).map(|m| m.as_str())
+}
+
 fn canonical(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
     BANNER_NAMES.iter().find(|(n, _)| *n == lower).map(|(_, c)| c.to_string()).unwrap_or(lower)
@@ -865,6 +971,7 @@ fn unique_literal(src: &str, version: &str) -> Option<usize> {
 }
 
 pub fn find(
+    file: &str,
     program: &Program,
     src: &str,
     b: &Bindings,
@@ -1051,6 +1158,15 @@ pub fn find(
             }
         }
     }
+    // Learned version patterns found in the file, per library: (version, offset of the version).
+    let mut learned_hits: HashMap<usize, Vec<(String, usize)>> = HashMap::new();
+    if !present.is_empty() {
+        for m in LEARNED.ac.find_overlapping_iter(src) {
+            if let Some(hit) = version_after(src, m.end()) {
+                learned_hits.entry(LEARNED.owner[m.pattern().as_usize()]).or_default().push(hit);
+            }
+        }
+    }
     // Each present library's extent: from its first to its last anchor. In a bundle of several
     // libraries, a version literal inside another library's extent (and outside this one's)
     // belongs to that other library.
@@ -1143,6 +1259,14 @@ pub fn find(
             .get(&lib)
             .and_then(|hits| hits.iter().filter(|(_, p, _)| !foreign(lib, *p)).min_by_key(|(_, p, _)| rank(*p)));
         let nearest = literals.iter().filter(|(_, p)| fp.version_nearest && close(*p)).min_by_key(|(_, p)| rank(*p));
+        // learned patterns: each distinct version at its best-placed occurrence, in or near its code
+        let mut by_learned: BTreeMap<&str, usize> = BTreeMap::new();
+        for (v, p) in learned_hits.get(&lib).into_iter().flatten().filter(|(_, p)| (inside(lib, *p) || close(*p)) && !foreign(lib, *p)) {
+            let best = by_learned.entry(v.as_str()).or_insert(*p);
+            if rank(*p) < rank(*best) {
+                *best = *p;
+            }
+        }
         let e = entries.entry(name.clone()).or_default();
         e.positions.extend(positions.iter().copied());
         e.code_span = span_of(lib).or(e.code_span);
@@ -1174,6 +1298,12 @@ pub fn find(
         }
         if let Some((v, at)) = nearest {
             e.add(Detector::NearestLiteral, v.clone(), Some(*at), "", Attribution::Weak, "version literal nearest to its fingerprint".into());
+        }
+        if LEARNED.owner.contains(&lib) {
+            e.applicable.insert(Detector::LearnedPattern);
+        }
+        for (v, at) in by_learned {
+            e.add(Detector::LearnedPattern, v.to_string(), Some(at), "", Attribution::Probable, "version pattern learned from its published builds".into());
         }
     }
     for (name, version, at) in banners {
@@ -1218,10 +1348,21 @@ pub fn find(
             e.applicable.insert(Detector::RevisionConstant);
         }
     }
+    // The file's name or URL names an identified library and its version.
+    for (name, e) in entries.iter_mut() {
+        if e.identity.is_none() {
+            continue;
+        }
+        if let Some(v) = version_in_path(file, name) {
+            e.applicable.insert(Detector::LearnedPattern);
+            e.add(Detector::LearnedPattern, v, None, "file-name", Attribution::Probable, "the file name names it and its version".into());
+        }
+    }
     // 4a. Version database: the releases whose function and string features fit the library's
     // code best; ties and near-ties are all candidates, and too little evidence gives nothing.
     if let Some(vdb) = version_db {
         version_db_observations(&feats, vdb, &spans, &mut entries);
+        build_hash_observations(src, vdb, &mut entries);
     }
     // 4b. Optional string release database (older format): one more observation (its whole tie
     // set), never an override. It also identifies a library the fingerprints missed, on strong
@@ -1250,6 +1391,18 @@ pub fn find(
         for e in entries.values_mut() {
             e.applicable.insert(Detector::ReleaseDb);
         }
+    }
+    // A version literal set as the application's release (`SENTRY_RELEASE`, `release`, `buildId`,
+    // `appVersion`) is never a library's version, whichever detector read it.
+    for e in entries.values_mut() {
+        let mut notes = Vec::new();
+        e.obs.retain(|o| {
+            let Some(key) = o.span.and_then(|(a, _)| release_key_before(src, a as usize)) else { return true };
+            let key: String = key.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            notes.push(format!("{} ({}) is the application's release identifier (`{key}`), not a library version: set aside", o.candidates.join(" | "), o.label));
+            false
+        });
+        e.notes.extend(notes);
     }
     for (name, e) in entries.iter_mut() {
         // a name a fingerprint or the curated table confirms is verified
@@ -1322,6 +1475,58 @@ pub fn find(
         out.extend(libs);
     }
     out
+}
+
+/// The whole file is a recorded release build (version database hashes, as served or
+/// normalised): the package is identified, and the version is exact when the hash names one
+/// release. Builds that several releases share byte for byte name all of them (a tie, never
+/// collapsed); a hash several packages share (aliases, forks) speaks only for a package the file
+/// is already known to hold.
+fn build_hash_observations(src: &str, vdb: &crate::vdb::VersionDb, entries: &mut BTreeMap<String, Entry>) {
+    if !vdb.has_build_hashes() {
+        return;
+    }
+    let mut by_pkg: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (p, v) in vdb.build_matches(src) {
+        by_pkg.entry(p).or_default().push(v);
+    }
+    let several = by_pkg.len() > 1;
+    // The library the file's first banner names: a package's published build can be a vendored
+    // copy of another library (a package shipping `jquery.min.js`); the banner says whose code it is.
+    let first_banner: Option<String> = entries
+        .iter()
+        .filter_map(|(n, e)| e.obs.iter().filter(|o| o.detector == Detector::Banner).filter_map(|o| o.span).map(|s| s.0).min().map(|at| (at, n)))
+        .min()
+        .map(|(_, n)| n.clone());
+    for (pkg, mut versions) in by_pkg {
+        let known = entries.contains_key(&pkg);
+        if !known && (several || first_banner.as_ref().is_some_and(|n| *n != pkg)) {
+            continue;
+        }
+        // (Releases can ship identical builds and only some releases' builds are recorded, so a
+        // single-release match can name a neighbour of the true release. Measured on dev+cal: 2 of
+        // 300 hash-decided versions; widening to the database's equal fits cost 36 right answers.)
+        versions.sort_by(|a, b| parse_version(a).cmp(&parse_version(b)).then_with(|| a.cmp(b)));
+        let e = entries.entry(pkg.clone()).or_default();
+        e.basis.insert("build-hash");
+        e.applicable.insert(Detector::BuildHash);
+        if e.identity.is_none() {
+            e.identity = Some(format!("identical to a published build of {pkg}"));
+        }
+        let label = if versions.len() == 1 {
+            format!("identical to the published build of {pkg} {}", versions[0])
+        } else {
+            format!("identical to the published builds of {pkg} {}", versions.join(", "))
+        };
+        e.obs.push(Observation {
+            detector: Detector::BuildHash,
+            candidates: versions,
+            provenance: "build_hash".into(),
+            span: None,
+            attribution: Attribution::Verified,
+            label,
+        });
+    }
 }
 
 /// Packages released in lockstep with an umbrella package (`vue` pins `@vue/runtime-core`,
@@ -1754,6 +1959,10 @@ fn release_db_label(m: &crate::libdb::Match) -> String {
 /// `low` below. A level for the kind of evidence, not a probability for this finding.
 fn identity_confidence(basis: &BTreeSet<&'static str>, anchors: usize) -> &'static str {
     let has = |k: &str| basis.contains(k);
+    // the file is a published build of the package, byte for byte
+    if has("build-hash") {
+        return "high";
+    }
     if has("banner-unverified") {
         return "low";
     }
@@ -1829,8 +2038,18 @@ fn library(name: String, e: Entry, policy: &Policy) -> Library {
             let unpublished = o.candidates.len() == 1 && e.published(&o.candidates[0]) == Some(false);
             if weak && unpublished {
                 set_aside.push(format!("{} ({}) is not a published release of {name}: set aside", o.candidates[0], o.label));
+                return false;
             }
-            !(weak && unpublished)
+            // A pre-release that is not a usual one (`5.2.23-uos51.26`) or carries a hash
+            // (`1.4.0-9f3c2ab`) is a build or deployment identifier, not a release npm lists:
+            // only evidence that names the library may state it.
+            if let (true, [v]) = (weak, o.candidates.as_slice()) {
+                if let Some(why) = odd_prerelease(v) {
+                    set_aside.push(format!("{v} ({}) {why}: set aside", o.label));
+                    return false;
+                }
+            }
+            true
         })
         .cloned()
         .collect();
@@ -1875,7 +2094,10 @@ fn library(name: String, e: Entry, policy: &Policy) -> Library {
     // code disagree — a conflict, never a silent replacement. A release the database did not
     // index is judged by its indexed neighbours.
     if let (fusion::Status::Exact, Some(f), Some(v)) = (d.status, &e.db_fit, d.version.clone()) {
-        let decided_by_db = obs.iter().any(|o| o.detector == Detector::ReleaseDb && o.label == d.how);
+        // (the database decided it, or the file is that release's published build byte for byte)
+        let decided_by_db = obs.iter().any(|o| {
+            (o.detector == Detector::ReleaseDb && o.label == d.how) || (o.detector == Detector::BuildHash && o.candidates.len() == 1 && o.candidates[0] == v)
+        });
         let (best, matched) = (f.best, f.matched);
         // The file states more than one version of it (two copies, a stale vendored one): the
         // database's query holds both copies' code and cannot speak against either.

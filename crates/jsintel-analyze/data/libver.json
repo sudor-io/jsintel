@@ -1,0 +1,1148 @@
+{
+ "built_from": "published builds in the release cache (jsDelivr default file and largest bundle), contexts before each build's own version; see tools/libfp/libver.py",
+ "libraries": {
+  "@adrop/ads-web-sdk": [
+   "uppressedError;const e=\""
+  ],
+  "@adyen/adyen-web": [
+   "}))}return e}({version:\"",
+   "\"version\",{version:\""
+  ],
+  "@airbrake/browser": [
+   "ke-js/browser\",version:\""
+  ],
+  "@algolia/autocomplete-core": [
+   "golia/autocomplete-core "
+  ],
+  "@algolia/autocomplete-plugin-query-suggestions": [
+   "lugin-query-suggestions "
+  ],
+  "@algolia/autocomplete-plugin-recent-searches": [
+   "-plugin-recent-searches "
+  ],
+  "@algolia/autocomplete-plugin-redirect-url": [
+   "ete-plugin-redirect-url "
+  ],
+  "@algolia/autocomplete-plugin-tags": [
+   "utocomplete-plugin-tags "
+  ],
+  "@algolia/autocomplete-preset-algolia": [
+   "complete-preset-algolia "
+  ],
+  "@algolia/recommend-js": [
+   "! @algolia/recommend-js ",
+   "iaAgent(\"recommend-js\",\""
+  ],
+  "@alma/in-page": [
+   "(){const e=\""
+  ],
+  "@amplitude/amplitude-js-gtm": [
+   "brary=\"amplitude-ts-gtm/"
+  ],
+  "@angular/compiler": [
+   ".set(\"version\",literal(\""
+  ],
+  "@auth0/auth0-react": [
+   ":\"auth0-react\",version:\""
+  ],
+  "@azure/arm-appservice": [
+   "-appservice/"
+  ],
+  "@azure/arm-network": [
+   "arm-network/"
+  ],
+  "@azure/arm-resources": [
+   "m-resources/"
+  ],
+  "@azure/core-rest-pipeline": [
+   "})`)}const SDK_VERSION=\""
+  ],
+  "@azure/cosmos": [
+   "-cosmos-js\",SDKVersion:\""
+  ],
+  "@azure/data-tables": [
+   "tables\",packageVersion:\""
+  ],
+  "@azure/event-hubs": [
+   "re/event-hubs\",version:\""
+  ],
+  "@azure/keyvault-keys": [
+   "\"azsdk-js-keyvault-keys/"
+  ],
+  "@azure/msal-browser": [
+   "/*! @azure/msal-browser "
+  ],
+  "@azure/msal-react": [
+   "! @azure/msal-react "
+  ],
+  "@azure/search-documents": [
+   "sdk-js-search-documents/"
+  ],
+  "@azure/service-bus": [
+   "e/service-bus\",version:\""
+  ],
+  "@azure/storage-blob": [
+   "age-blob\"),SDK_VERSION=\""
+  ],
+  "@azure/storage-queue": [
+   "-queue\",packageVersion=\""
+  ],
+  "@barba/core": [
+   "unction(){this.version=\""
+  ],
+  "@base-org/account": [
+   "=\"@base-org/account\",a=\""
+  ],
+  "@base-ui/react": [
+   " @base-ui/react "
+  ],
+  "@better-auth/cimd": [
+   "turn{id:\"cimd\",version:\"",
+   "}const PACKAGE_VERSION=\""
+  ],
+  "@blotoutio/providers-app-lovin-sdk": [
+   "r(e)}return{sdkVersion:\""
+  ],
+  "@blotoutio/providers-bing-sdk": [
+   "iables:n}),{sdkVersion:\""
+  ],
+  "@blotoutio/providers-criteo-sdk": [
+   "iables:a}),{sdkVersion:\""
+  ],
+  "@blotoutio/providers-open-ai-ads-sdk": [
+   "=>{const o={sdkVersion:\""
+  ],
+  "@blotoutio/providers-pinterest-sdk": [
+   "=>{const a={sdkVersion:\""
+  ],
+  "@blotoutio/providers-snapchat-sdk": [
+   "=>{const s={sdkVersion:\""
+  ],
+  "@blotoutio/providers-spotify-sdk": [
+   "ventId:o}),{sdkVersion:\""
+  ],
+  "@blotoutio/providers-stack-adapt-sdk": [
+   " o;const s={sdkVersion:\""
+  ],
+  "@clerk/clerk-js": [
+   "().slice(0,6)+\"_"
+  ],
+  "@clerk/ui": [
+   "brand:UI_BRAND,version:\""
+  ],
+  "@codesandbox/sandpack-client": [
+   "`https://${\""
+  ],
+  "@cognigy/webchat": [
+   "om/Cognigy/Webchat/tree/",
+   " webchat.js "
+  ],
+  "@cometchat/chat-embed": [
+   "/chat-embed\",\"version\":\""
+  ],
+  "@comscore/analytics": [
+   "arch.com/p\",o={VERSION:\"",
+   ",x=e(6701),W=e(3127),F=\""
+  ],
+  "@copilotkit/runtime-client-gql": [
+   "umerable:!0}),i);var g=\""
+  ],
+  "@daily-co/daily-js": [
+   "ine/versioned/\".concat(\""
+  ],
+  "@discordjs/builders": [
+   "edLength\");var version=\""
+  ],
+  "@discordjs/formatters": [
+   "nMentions||{}),version=\""
+  ],
+  "@discordjs/ws": [
+   "Property=\"@discordjs/ws "
+  ],
+  "@docsearch/core": [
+   "/*! @docsearch/core "
+  ],
+  "@dotlottie/player-component": [
+   "yer-component\",version:\""
+  ],
+  "@duckdb/duckdb-wasm": [
+   "b/duckdb-wasm\",version:\""
+  ],
+  "@embedpdf/pdfium": [
+   "et/npm/@embedpdf/pdfium@"
+  ],
+  "@eppo/js-client-sdk": [
+   "-client-sdk\",\"version\":\""
+  ],
+  "@eslint-react/eslint-plugin": [
+   "eslint-plugin\",version=\""
+  ],
+  "@esm-bundle/rxjs": [
+   "/* rxjs@"
+  ],
+  "@fancyapps/fancybox": [
+   "}),n.fancybox={version:\"",
+   "// fancyBox "
+  ],
+  "@fancyapps/ui": [
+   "e},version:\""
+  ],
+  "@fingerprintjs/fingerprintjs-pro": [
+   "* FingerprintJS Pro "
+  ],
+  "@firebase/analytics": [
+   "ase/analytics\",version=\""
+  ],
+  "@firebase/app": [
+   "irebase/app\",version$1=\""
+  ],
+  "@firebase/app-check": [
+   "ase/app-check\",version=\""
+  ],
+  "@firebase/auth-compat": [
+   "e/auth-compat\",version=\""
+  ],
+  "@firebase/crashlytics": [
+   "e/crashlytics\",version=\""
+  ],
+  "@firebase/data-connect": [
+   "/data-connect\",version=\""
+  ],
+  "@firebase/database": [
+   "base/database\",version=\""
+  ],
+  "@firebase/firestore-compat": [
+   "estore-compat\",version=\""
+  ],
+  "@firebase/functions": [
+   "ase/functions\",version=\""
+  ],
+  "@firebase/functions-compat": [
+   "ctions-compat\",version=\""
+  ],
+  "@firebase/installations": [
+   "installations\",version=\""
+  ],
+  "@firebase/messaging-compat": [
+   "saging-compat\",version=\""
+  ],
+  "@firebase/performance": [
+   "e/performance\",version=\""
+  ],
+  "@firebase/remote-config": [
+   "remote-config\",version=\""
+  ],
+  "@firebase/storage": [
+   "ebase/storage\",version=\""
+  ],
+  "@firebase/vertexai": [
+   "base/vertexai\",version=\""
+  ],
+  "@firebase/vertexai-preview": [
+   "texai-preview\",version=\""
+  ],
+  "@formulajs/formulajs": [
+   "/* @formulajs/formulajs "
+  ],
+  "@friendlycaptcha/sdk": [
+   "omm_id:t,sdk_v:\""
+  ],
+  "@froomle/frontend-sdk": [
+   "e-Client`,`frontend-sdk/"
+  ],
+  "@fullcalendar/daygrid": [
+   "alendar Day Grid Plugin "
+  ],
+  "@fullcalendar/google-calendar": [
+   " Google Calendar Plugin "
+  ],
+  "@fullcalendar/interaction": [
+   "ndar Interaction Plugin "
+  ],
+  "@fullcalendar/list": [
+   "lendar List View Plugin "
+  ],
+  "@fullcalendar/multimonth": [
+   "ndar Multi-Month Plugin "
+  ],
+  "@fullcalendar/premium-common": [
+   "Calendar Premium Common "
+  ],
+  "@fullcalendar/resource": [
+   "alendar Resource Plugin "
+  ],
+  "@fullcalendar/resource-timeline": [
+   "esource Timeline Plugin "
+  ],
+  "@fullcalendar/scrollgrid": [
+   "endar ScrollGrid Plugin "
+  ],
+  "@fullcalendar/timegrid": [
+   "lendar Time Grid Plugin "
+  ],
+  "@fullcalendar/timeline": [
+   "alendar Timeline Plugin "
+  ],
+  "@glidejs/glide": [
+   " * Glide.js "
+  ],
+  "@gltf-transform/core": [
+   "nerator:\"glTF-Transform "
+  ],
+  "@google/genai": [
+   "LABEL=\"google-genai-sdk/",
+   "pi-client\",SDK_VERSION=\""
+  ],
+  "@google/generative-ai": [
+   "\"genai-js/"
+  ],
+  "@hackler/javascript-sdk": [
+   "er\",SDK_VERSION_HEADER:\""
+  ],
+  "@iframe-resizer/child": [
+   "   iframe-resizer/child "
+  ],
+  "@iframe-resizer/parent": [
+   "  iframe-resizer/parent "
+  ],
+  "@inkeep/cxkit-js": [
+   "({widgetLibraryVersion:\""
+  ],
+  "@loaders.gl/crypto": [
+   "digest-utils\"),VERSION=\""
+  ],
+  "@mailbiz/javascript-tracker": [
+   "(var c=P(),u=[],s={},f=\"",
+   "={}),F)return T(e,e,\"js-",
+   "Activity()}))},version:\""
+  ],
+  "@material-ui/core": [
+   "** @license Material-UI "
+  ],
+  "@materializecss/materialize": [
+   "Materialize "
+  ],
+  "@medusajs/icons": [
+   "@medusajs/icons "
+  ],
+  "@microsoft/applicationinsights-core-js": [
+   " JavaScript SDK - Core, "
+  ],
+  "@microsoft/applicationinsights-web-snippet": [
+   "ript SDK - Web Snippet, "
+  ],
+  "@mui/material": [
+   "* @mui/material "
+  ],
+  "@observablehq/plot": [
+   " @observablehq/plot "
+  ],
+  "@okta/okta-auth-js": [
+   "\"okta-auth-js/\".concat(\""
+  ],
+  "@parcel/package-manager": [
+   ":{\"@parcel/diagnostic\":\"",
+   "age-manager\",\"version\":\"",
+   "cies\":{\"@parcel/core\":\"^"
+  ],
+  "@photo-sphere-viewer/core": [
+   "* PhotoSphereViewer "
+  ],
+  "@relewise/client": [
+   "\"client@"
+  ],
+  "@remix-run/router": [
+   "* @remix-run/router "
+  ],
+  "@revolugo/elements": [
+   "o.min.js\".replace(\"%V\",\""
+  ],
+  "@rgrove/parse-xml": [
+   "! @rgrove/parse-xml "
+  ],
+  "@rive-app/canvas": [
+   "-app/canvas\",\"version\":\""
+  ],
+  "@ruffle-rs/ruffle": [
+   "{versionNumber:\""
+  ],
+  "@scandit/web-datacapture-id": [
+   "=new URL(\"",
+   "a=>{function e(){return\""
+  ],
+  "@sentry/bundler-plugin-core": [
+   ",release:\""
+  ],
+  "@sheerid/jslib": [
+   "   VERSION: "
+  ],
+  "@shopify/storefront-api-client": [
+   "y/storefront-api-client@"
+  ],
+  "@simonwep/pickr": [
+   "/*! Pickr "
+  ],
+  "@simplewebauthn/browser": [
+   "@simplewebauthn/browser@"
+  ],
+  "@snowplow/browser-plugin-bot-detection": [
+   "lt as a context entity. "
+  ],
+  "@snowplow/browser-plugin-enhanced-consent": [
+   "t tracking for Snowplow "
+  ],
+  "@snowplow/browser-plugin-focalmeter": [
+   "ntegration for Snowplow "
+  ],
+  "@snowplow/browser-plugin-link-click-tracking": [
+   "k tracking for Snowplow "
+  ],
+  "@snowplow/browser-plugin-media-tracking": [
+   "o tracking for Snowplow "
+  ],
+  "@snowplow/browser-plugin-performance-navigation-timing": [
+   "data to Snowplow events "
+  ],
+  "@snowplow/browser-plugin-snowplow-ecommerce": [
+   "plow ecommerce tracking "
+  ],
+  "@snowplow/browser-plugin-web-vitals": [
+   "egorized as Web Vitals. "
+  ],
+  "@snowplow/browser-plugin-webview": [
+   "s running in a WebView. "
+  ],
+  "@snowplow/browser-plugin-youtube-tracking": [
+   "e tracking for Snowplow "
+  ],
+  "@speechkit/speechkit-audio-player": [
+   "-audio-player\",version:\""
+  ],
+  "@splinetool/runtime": [
+   "splinetool/boolean-wasm@",
+   "com/@splinetool/runtime@",
+   "default)(r.version,\""
+  ],
+  "@storybook/manager-api": [
+   "emoizerific\")),version=\""
+  ],
+  "@supabase/storage-js": [
+   "lient-Info\":`storage-js/"
+  ],
+  "@svgdotjs/svg.filter.js": [
+   "@svgdotjs/svg.filter.js "
+  ],
+  "@svgdotjs/svg.js": [
+   "*! @svgdotjs/svg.js "
+  ],
+  "@svgdotjs/svg.resize.js": [
+   "@svgdotjs/svg.resize.js "
+  ],
+  "@svgdotjs/svg.select.js": [
+   "@svgdotjs/svg.select.js "
+  ],
+  "@swarmcloud/hls": [
+   "serInfo),t,this.peerId,\""
+  ],
+  "@swarmcloud/media": [
+   "serInfo),i,this.peerId,\""
+  ],
+  "@tabler/icons-react": [
+   "@tabler/icons-react "
+  ],
+  "@tailwindcss/browser": [
+   "(\"! tailwindcss "
+  ],
+  "@tailwindplus/elements": [
+   " @tailwindplus/elements "
+  ],
+  "@tensorflow/tfjs-backend-cpu": [
+   "ersion_cpu=\""
+  ],
+  "@tensorflow/tfjs-backend-wasm": [
+   "e.version_wasm=\""
+  ],
+  "@tensorflow/tfjs-converter": [
+   ".version_converter=\""
+  ],
+  "@tensorflow/tfjs-data": [
+   "t.version_data=\""
+  ],
+  "@traceloop/instrumentation-anthropic": [
+   "-conventions\"),version=\""
+  ],
+  "@truex/ctv-ad-renderer": [
+   "v-ad-renderer\",version:\""
+  ],
+  "@tsparticles/shape-image": [
+   "(e){e.checkVersion(\""
+  ],
+  "@uploadcare/upload-client": [
+   "oString()};var version=\""
+  ],
+  "@veltdev/sdk": [
+   "r SNIPPYLY_VERSION=\""
+  ],
+  "@vercel/analytics": [
+   "cel/analytics\",version=\""
+  ],
+  "@vercel/queue": [
+   "r-Agent\",\"@vercel/queue/"
+  ],
+  "@vercel/speed-insights": [
+   "peed-insights\",version=\""
+  ],
+  "@vntana/viewer": [
+   "sole.log(\"VNTANA Viewer "
+  ],
+  "@vouchfor/embeds": [
+   "uchfor/embeds\",version=\""
+  ],
+  "@vue-flow/core": [
+   "vueFlowVersion:\""
+  ],
+  "@vue/compiler-ssr": [
+   "* @vue/compiler-ssr "
+  ],
+  "@widgetbot/crate": [
+   "dgetbot/crate\",version:\""
+  ],
+  "@widgetbot/html-embed": [
+   "ot/html-embed\",version:\""
+  ],
+  "@yaireo/tagify": [
+   "* Tagify (v "
+  ],
+  "@zapier/zapier-sdk": [
+   "ined\" && process.env ? \""
+  ],
+  "ace-builds": [
+   "nction(){})};t.version=\""
+  ],
+  "add-to-calendar-button": [
+   "*  Version: "
+  ],
+  "addsearch-js-client": [
+   "/*! addsearch-js-client "
+  ],
+  "addsearch-search-ui": [
+   "/*! addsearch-search-ui "
+  ],
+  "admin-lte": [
+   " * AdminLTE "
+  ],
+  "alertifyjs": [
+   "*! alertifyjs - "
+  ],
+  "ally.js": [
+   "! ally.js - "
+  ],
+  "altcha": [
+   "\"mounted\", \""
+  ],
+  "amplitudejs": [
+   ":\"amplitudejs\",version:\""
+  ],
+  "angular-file-upload": [
+   "angular-file-upload "
+  ],
+  "antd": [
+   " * antd "
+  ],
+  "artplayer": [
+   " * artplayer.js "
+  ],
+  "assemblyai": [
+   "e:\"JavaScript\",version:\""
+  ],
+  "bitmovin-analytics": [
+   "movin-analytics version ",
+   "RSION=void 0,t.VERSION=\""
+  ],
+  "bitmovin-player-ui": [
+   "void 0,exports.version=\""
+  ],
+  "bootstrap-datepicker": [
+   ".fn.datepicker.version=\"",
+   "atepicker for Bootstrap "
+  ],
+  "bootstrap-select": [
+   " * Bootstrap-select "
+  ],
+  "bootstrap-switch": [
+   " bootstrap-switch - "
+  ],
+  "bootstrap5-toggle": [
+   "* bootstrap5-toggle "
+  ],
+  "boxicons": [
+   "rn\"//unpkg.com/boxicons@"
+  ],
+  "braintree-web": [
+   "\"./errors\"),o={VERSION:\"",
+   ",n){\"use strict\";var r=\"",
+   "=e(\"../../lib/once\"),c=\""
+  ],
+  "browser-image-compression": [
+   "ageCompression.version=\""
+  ],
+  "bs-stepper": [
+   "* bsStepper "
+  ],
+  "bwip-js": [
+   "BWIPJS_VERSION:\""
+  ],
+  "chargebee": [
+   ",clientVersion:\""
+  ],
+  "chartist": [
+   "Chartist.js "
+  ],
+  "chartjs-adapter-date-fns": [
+   "hartjs-adapter-date-fns "
+  ],
+  "chartjs-plugin-annotation": [
+   "artjs-plugin-annotation ",
+   "d:\"annotation\",version:\""
+  ],
+  "chosen-js": [
+   "/* Chosen "
+  ],
+  "clappr-chromecast-plugin": [
+   "\t      return (\""
+  ],
+  "codemirror-spell-checker": [
+   "odemirror-spell-checker "
+  ],
+  "compressorjs": [
+   "* Compressor.js "
+  ],
+  "cropperjs": [
+   " Cropper.js "
+  ],
+  "d3-zoom": [
+   "js.org/d3-zoom/ Version "
+  ],
+  "detect-gpu": [
+   "om/detect-gpu@\".concat(\""
+  ],
+  "dexie": [
+   "n,semVer:\""
+  ],
+  "dplayer": [
+   "c DPlayer "
+  ],
+  "dynamsoft-barcode-reader": [
+   "sions.dbr.worker;return`"
+  ],
+  "dynamsoft-barcode-reader-bundle": [
+   "ths.dbrBundle={version:\""
+  ],
+  "dynamsoft-core": [
+   "ore.wasm;return`"
+  ],
+  "e2b": [
+   "e(\"platform\")),version=\""
+  ],
+  "element-plus": [
+   "*! Element Plus "
+  ],
+  "element-ui": [
+   "ue),e.exports={version:\""
+  ],
+  "eruda": [
+   "\" target=\"_blank\">Eruda ",
+   "_isInit:!1,version:\""
+  ],
+  "eruda-dom": [
+   "! eruda-dom "
+  ],
+  "esbuild": [
+   " service: Host version \"",
+   "r.concat(\"--service="
+  ],
+  "eslint-plugin-react-jsx": [
+   "gin-react-jsx\",version=\""
+  ],
+  "eslint-plugin-react-naming-convention": [
+   "ng-convention\",version=\""
+  ],
+  "eslint-plugin-react-rsc": [
+   "gin-react-rsc\",version=\""
+  ],
+  "eslint-plugin-react-web-api": [
+   "react-web-api\",version=\""
+  ],
+  "fansunited-widgets-cdn": [
+   "stroy(),getVersion:()=>\""
+  ],
+  "filepond-plugin-image-preview": [
+   "ePondPluginImagePreview "
+  ],
+  "filestack-js": [
+   "return\"JS-"
+  ],
+  "fireworks-js": [
+   "ng}get version(){return\""
+  ],
+  "froala-editor": [
+   "* froala_editor "
+  ],
+  "fullpage.js": [
+   " fullPage "
+  ],
+  "gasparesganga-jquery-loading-overlay": [
+   "  Version         : "
+  ],
+  "gojs": [
+   " * GoJS ",
+   "ojs.net/"
+  ],
+  "gridstack": [
+   "* GridStack "
+  ],
+  "gsap": [
+   " * GSAP "
+  ],
+  "he": [
+   "! http://mths.be/he "
+  ],
+  "headroom.js": [
+   "headroom.js "
+  ],
+  "highcharts": [
+   "Created with Highcharts ",
+   "ghcharts JS "
+  ],
+  "hyphenopoly": [
+   "phenopoly.module.js "
+  ],
+  "ie11-custom-properties": [
+   "ie11CustomProperties.js "
+  ],
+  "instant.page": [
+   "*! instant.page "
+  ],
+  "instantsearch.js": [
+   "*! InstantSearch.js "
+  ],
+  "interactjs": [
+   "interact.js "
+  ],
+  "intro.js": [
+   " * Intro.js "
+  ],
+  "ion-rangeslider": [
+   "){this.VERSION=\""
+  ],
+  "isomorphic-git": [
+   "somorphic-git\",version:\""
+  ],
+  "izimodal": [
+   " iziModal | "
+  ],
+  "javascript-obfuscator": [
+   "ls.buildVersionMessage(\""
+  ],
+  "jdenticon": [
+   "Jdenticon "
+  ],
+  "jquery-colorbox": [
+   "\tColorbox "
+  ],
+  "jquery-expander": [
+   "a){a.expander={version:\""
+  ],
+  "jquery-mask-plugin": [
+   " jQuery Mask Plugin "
+  ],
+  "jquery-validation": [
+   "ery Validation Plugin - "
+  ],
+  "jsonpath": [
+   "*! jsonpath "
+  ],
+  "jspanel4": [
+   "t jsPanel={version:\""
+  ],
+  "jssocials": [
+   "/*! jssocials - "
+  ],
+  "justifiedGallery": [
+   "Gallery - "
+  ],
+  "kjua": [
+   "*! kjua "
+  ],
+  "klaro": [
+   "(){return\"v\"===\"",
+   "\".slice(1):\""
+  ],
+  "langfuse": [
+   "torage()}};var version=\""
+  ],
+  "langsmith": [
+   "port const __version__=\""
+  ],
+  "launchdarkly-js-client-sdk": [
+   "js-client-sdk\",version:\""
+  ],
+  "lazyhtml": [
+   " lazyhtml v "
+  ],
+  "leaflet-timedimension": [
+   "* Leaflet TimeDimension "
+  ],
+  "less": [
+   "* Less - Leaner CSS "
+  ],
+  "lightbox2": [
+   " * Lightbox "
+  ],
+  "lightgallery": [
+   " lightgallery - "
+  ],
+  "lightslider": [
+   "! lightslider - "
+  ],
+  "litepicker": [
+   " Litepicker "
+  ],
+  "localforage": [
+   "    Version "
+  ],
+  "lottie-web": [
+   "ctory,lottiejs.version=\""
+  ],
+  "magnific-popup": [
+   "*! Magnific Popup - "
+  ],
+  "maplibre-gl": [
+   "bre/maplibre-gl-js/blob/"
+  ],
+  "markmap-toolbar": [
+   "/*! markmap-toolbar "
+  ],
+  "maska": [
+   "maska "
+  ],
+  "mathjs": [
+   "\",[],(function(){return\""
+  ],
+  "mathlive": [
+   " MathLive "
+  ],
+  "matter-js": [
+   "* matter-js "
+  ],
+  "medium-zoom": [
+   "/*! medium-zoom "
+  ],
+  "meta-capi-param-builder-clientjs": [
+   "L_ID:\"external_id\"}),S=\""
+  ],
+  "metismenu": [
+   "metismenu - "
+  ],
+  "metismenujs": [
+   "* metismenujs - "
+  ],
+  "mobile-detect": [
+   "/*! mobile-detect - "
+  ],
+  "modaal": [
+   "l - accessible modals - "
+  ],
+  "mux-embed": [
+   "yer_mux_plugin_version:\""
+  ],
+  "nanogallery2": [
+   " nanogallery2 - "
+  ],
+  "ng-youtube-embed": [
+   "   ng-youtube-embed "
+  ],
+  "notiflix": [
+   " - Version: "
+  ],
+  "nprogress": [
+   "Progress.version = '"
+  ],
+  "odometer": [
+   "*! odometer "
+  ],
+  "onnxruntime-web": [
+   "NNX Runtime Web "
+  ],
+  "openpgp": [
+   "ing:\"OpenPGP.js "
+  ],
+  "openseadragon": [
+   "! openseadragon "
+  ],
+  "otpauth": [
+   "otpauth "
+  ],
+  "owl.carousel": [
+   " * Owl Carousel "
+  ],
+  "p5": [
+   "/*! p5.js "
+  ],
+  "pannellum": [
+   "=\"_blank\">Pannellum</a> ",
+   "/ Pannellum "
+  ],
+  "paper": [
+   " * Paper.js "
+  ],
+  "parsleyjs": [
+   "sley\",this.__version__=\""
+  ],
+  "pdfmake": [
+   "/*! pdfmake "
+  ],
+  "peggy": [
+   "/ peggy "
+  ],
+  "photoswipe": [
+   " PhotoSwipe "
+  ],
+  "pinia": [
+   "  * pinia "
+  ],
+  "pixi-particles": [
+   " * pixi-particles - "
+  ],
+  "planck": [
+   "* Planck.js "
+  ],
+  "player-venom": [
+   "ly(n,r)}return n}var p=\""
+  ],
+  "powerbi-client": [
+   " powerbi-client "
+  ],
+  "pusher-js": [
+   "sher JavaScript Library "
+  ],
+  "qrcode.vue": [
+   " qrcode.vue "
+  ],
+  "qrious": [
+   "*! QRious "
+  ],
+  "qtip2": [
+   "arguments)}),y.version=\"",
+   "* qtip2 "
+  ],
+  "ractive": [
+   "VERSION:{value:\""
+  ],
+  "react-router-dom": [
+   " * React Router DOM "
+  ],
+  "react-router-dom-v5-compat": [
+   "ct Router DOM v5 Compat "
+  ],
+  "reefjs": [
+   "*! Reef "
+  ],
+  "requirejs": [
+   "* @license r.js "
+  ],
+  "resend": [
+   "ports);var version=\""
+  ],
+  "riot": [
+   "/* Riot "
+  ],
+  "rollup": [
+   "Rollup.js "
+  ],
+  "round-slider": [
+   "/*! roundSlider "
+  ],
+  "scandit-sdk": [
+   ".min.js?v=",
+   ".wasm?v="
+  ],
+  "selectize": [
+   " selectize.js - "
+  ],
+  "selectric": [
+   "/*! Selectric ϟ "
+  ],
+  "shaka-player": [
+   ";a.adTagParameters.mpv=\"",
+   "t=\"Shaka Player\";a.mpv=\""
+  ],
+  "shareon": [
+   "shareon "
+  ],
+  "shepherd.js": [
+   "/*! shepherd.js "
+  ],
+  "signalr": [
+   "n(n){n.signalR.version=\"",
+   "nalR JavaScript Library "
+  ],
+  "simple-keyboard": [
+   "*   simple-keyboard "
+  ],
+  "simplebar": [
+   " SimpleBar.js - "
+  ],
+  "sinon": [
+   "/* Sinon.JS "
+  ],
+  "smartbanner.js": [
+   " smartbanner.js "
+  ],
+  "smartmenus": [
+   "rtMenus jQuery Plugin - "
+  ],
+  "smartwizard": [
+   "SmartWizard "
+  ],
+  "smooth-scroll": [
+   "! smooth-scroll "
+  ],
+  "social-likes": [
+   "*! Social Likes "
+  ],
+  "sockjs-client": [
+   "* sockjs-client "
+  ],
+  "summernote": [
+   ">Summernote "
+  ],
+  "superfish": [
+   "Superfish Menu Plugin - "
+  ],
+  "survey-vue-ui": [
+   "eckLibraryVersion)(\""
+  ],
+  "svix": [
+   "IN_SECONDS=300,VERSION=\""
+  ],
+  "swarmcloud-hls-sw": [
+   "v=o(g),y=n(0),m=n(6),b=\"",
+   "}(l.default);m.version=\""
+  ],
+  "swiffy-slider": [
+   " swiffyslider={version:\""
+  ],
+  "tablesorter": [
+   "blesorter={version:\""
+  ],
+  "tesseract.js": [
+   "esseract.js\",\"version\":\""
+  ],
+  "timepicker": [
+   "* jquery-timepicker "
+  ],
+  "tinymce": [
+   "TinyMCE version "
+  ],
+  "toastr": [
+   "e:n,title:t})},version:\""
+  ],
+  "tooltipster": [
+   "tions:e(),IE:!1,semVer:\"",
+   "/*! tooltipster "
+  ],
+  "trix": [
+   "n(){this.Trix={VERSION:\""
+  ],
+  "tsparticles": [
+   "tsParticles "
+  ],
+  "tua-body-scroll-lock": [
+   " * tua-body-scroll-lock "
+  ],
+  "uikit": [
+   "/*! UIkit "
+  ],
+  "unifont": [
+   "now()+ONE_WEEK,version:\""
+  ],
+  "unpoly": [
+   "window.up={version:\""
+  ],
+  "vconsole": [
+   "nsole "
+  ],
+  "vee-validate": [
+   " * vee-validate "
+  ],
+  "venobox": [
+   "* VenoBox "
+  ],
+  "videojs-contrib-eme": [
+   "js-contrib-eme @version "
+  ],
+  "videojs-http-quality-selector": [
+   "Selector\",h),h.VERSION=\""
+  ],
+  "videojs-mobile-ui": [
+   "eojs-mobile-ui @version "
+  ],
+  "videojs-schema": [
+   "videojs-schema @version "
+  ],
+  "videojs-seek-buttons": [
+   "s-seek-buttons @version "
+  ],
+  "viewport-extra": [
+   " Viewport Extra "
+  ],
+  "virtual-keyboard": [
+   "ery UI Virtual Keyboard "
+  ],
+  "vue-i18n": [
+   "version)?e.version:\""
+  ],
+  "vue-resource": [
+   " * vue-resource "
+  ],
+  "vuetify": [
+   "* Vuetify "
+  ],
+  "webcamjs": [
+   "ar Webcam={version:\""
+  ],
+  "webfontloader": [
+   "Web Font Loader "
+  ],
+  "webshim": [
+   "/\",a.extend(f,{version:\""
+  ],
+  "workbox-sw": [
+   "om/workbox-cdn/releases/",
+   "\"workbox:sw:"
+  ],
+  "wowjs": [
+   "*! WOW.js "
+  ],
+  "zdog": [
+   " * Zdog "
+  ]
+ },
+ "rule": {
+  "context_lengths": [
+   6,
+   8,
+   10,
+   12,
+   16,
+   20,
+   24
+  ],
+  "foreign_check": "no other library's builds",
+  "max_per_library": 3,
+  "min_builds": 3,
+  "min_share": 0.5
+ },
+ "schema": "jsintel-libver/1"
+}

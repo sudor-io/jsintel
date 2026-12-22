@@ -19,7 +19,9 @@ use std::fmt;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use sha2::{Digest, Sha256};
 
 /// Low 48 bits of the engine's 64-bit feature hashes, as stored.
 pub const MASK48: u64 = (1 << 48) - 1;
@@ -32,6 +34,90 @@ pub struct VersionDb {
     data_start: u64,
     pub meta: String,
     cache: Mutex<HashMap<String, Option<Arc<Shard>>>>,
+    hashes: OnceLock<Option<BuildHashes>>,
+}
+
+/// Reserved index name of the whole-file build hashes (never a package name).
+pub const HASHES_ENTRY: &str = "\0hashes";
+
+/// Whole-file build hashes (`tools/libfp/build_hashes.py`): the first 8 bytes of the SHA-256 of
+/// every recorded release build (as served, and normalised) → (package, version).
+#[derive(Debug)]
+struct BuildHashes {
+    packages: Vec<String>,
+    versions: Vec<String>,
+    keys: Vec<u64>,
+    refs: Vec<(u32, u32)>,
+}
+
+impl BuildHashes {
+    fn decode(b: &[u8]) -> Option<BuildHashes> {
+        if !b.starts_with(b"JSVH") || *b.get(4)? != 1 {
+            return None;
+        }
+        let mut at = 5;
+        let table = |at: &mut usize| -> Option<Vec<String>> {
+            let n = varint(b, at)? as usize;
+            (0..n).map(|_| string(b, at)).collect()
+        };
+        let packages = table(&mut at)?;
+        let versions = table(&mut at)?;
+        let n = varint(b, &mut at)? as usize;
+        let raw = b.get(at..at.checked_add(n.checked_mul(8)?)?)?;
+        let keys: Vec<u64> = raw.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+        at += n * 8;
+        let mut refs = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (p, v) = (varint(b, &mut at)? as u32, varint(b, &mut at)? as u32);
+            if p as usize >= packages.len() || v as usize >= versions.len() {
+                return None;
+            }
+            refs.push((p, v));
+        }
+        Some(BuildHashes { packages, versions, keys, refs })
+    }
+
+    fn lookup(&self, key: u64, out: &mut Vec<(String, String)>) {
+        let i = self.keys.partition_point(|&k| k < key);
+        for j in i..self.keys.len() {
+            if self.keys[j] != key {
+                break;
+            }
+            let (p, v) = self.refs[j];
+            let hit = (self.packages[p as usize].clone(), self.versions[v as usize].clone());
+            if !out.contains(&hit) {
+                out.push(hit);
+            }
+        }
+    }
+}
+
+fn hash_key(text: &str) -> u64 {
+    let d = Sha256::digest(text.as_bytes());
+    u64::from_be_bytes(d[..8].try_into().unwrap())
+}
+
+/// The normalised text the build hashes were also recorded for (same rule as
+/// `build_hashes.py normalise`): BOM and CR before LF removed, jsDelivr's header comment removed,
+/// source-map comment lines removed, outer space/tab/CR/LF trimmed.
+pub fn normalise_build(text: &str) -> String {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n");
+    let mut t = text.as_str();
+    if t.starts_with("/**") {
+        if let Some(end) = t.find("*/").filter(|&e| e > 0) {
+            if t[..end].contains("jsDelivr") || t[..end].contains("Original file: /npm/") {
+                t = t[end + 2..].trim_start_matches('\n');
+            }
+        }
+    }
+    let ws: &[char] = &[' ', '\t', '\r', '\n'];
+    let map = |l: &str| {
+        let s = l.trim_matches(ws);
+        s.starts_with("//# sourceMappingURL=")
+            || s.starts_with("//@ sourceMappingURL=")
+            || ((s.starts_with("/*# sourceMappingURL=") || s.starts_with("/*@ sourceMappingURL=")) && s.ends_with("*/"))
+    };
+    t.split('\n').filter(|l| !map(l)).collect::<Vec<_>>().join("\n").trim_matches(ws).to_string()
 }
 
 impl fmt::Debug for VersionDb {
@@ -124,11 +210,40 @@ impl VersionDb {
             index.insert(name, (off, len));
         }
         let meta = string(&idx, &mut at).unwrap_or_default();
-        Ok(VersionDb { path: path.to_path_buf(), index, data_start: 10 + n as u64, meta, cache: Mutex::new(HashMap::new()) })
+        Ok(VersionDb { path: path.to_path_buf(), index, data_start: 10 + n as u64, meta, cache: Mutex::new(HashMap::new()), hashes: OnceLock::new() })
     }
 
     pub fn packages(&self) -> usize {
-        self.index.len()
+        self.index.len() - usize::from(self.index.contains_key(HASHES_ENTRY))
+    }
+
+    fn read_entry(&self, name: &str) -> Option<Vec<u8>> {
+        let &(off, len) = self.index.get(name)?;
+        let mut f = File::open(&self.path).ok()?;
+        f.seek(SeekFrom::Start(self.data_start + off)).ok()?;
+        let mut b = vec![0u8; len as usize];
+        f.read_exact(&mut b).ok()?;
+        Some(b)
+    }
+
+    /// Whether the database carries whole-file build hashes.
+    pub fn has_build_hashes(&self) -> bool {
+        self.index.contains_key(HASHES_ENTRY)
+    }
+
+    /// The recorded release builds whose whole text this file is (as served or normalised):
+    /// (package, version) pairs, empty when none (or the database has no build hashes).
+    pub fn build_matches(&self, text: &str) -> Vec<(String, String)> {
+        let Some(h) = self.hashes.get_or_init(|| self.read_entry(HASHES_ENTRY).and_then(|b| BuildHashes::decode(&b))) else {
+            return vec![];
+        };
+        let mut out = Vec::new();
+        h.lookup(hash_key(text), &mut out);
+        let norm = normalise_build(text);
+        if norm != text {
+            h.lookup(hash_key(&norm), &mut out);
+        }
+        out
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -140,13 +255,7 @@ impl VersionDb {
         if let Some(s) = self.cache.lock().ok()?.get(name) {
             return s.clone();
         }
-        let s = self.index.get(name).and_then(|&(off, len)| {
-            let mut f = File::open(&self.path).ok()?;
-            f.seek(SeekFrom::Start(self.data_start + off)).ok()?;
-            let mut b = vec![0u8; len as usize];
-            f.read_exact(&mut b).ok()?;
-            Shard::decode(&b).map(Arc::new)
-        });
+        let s = (name != HASHES_ENTRY).then(|| self.read_entry(name)).flatten().and_then(|b| Shard::decode(&b).map(Arc::new));
         self.cache.lock().ok()?.insert(name.to_string(), s.clone());
         s
     }
@@ -359,5 +468,68 @@ pub(crate) mod tests {
         let s = Shard::decode(&b).unwrap();
         let fit = s.attribute(&(1..=10).collect::<Vec<u64>>(), 0).unwrap();
         assert_eq!(fit.candidates, ["1.0.0", "1.0.5", "1.0.8", "1.0.9"]);
+    }
+
+    fn blob(rows: &[(&str, &str, &str)]) -> Vec<u8> {
+        fn vint(mut n: u64, b: &mut Vec<u8>) {
+            loop {
+                let x = (n & 0x7f) as u8;
+                n >>= 7;
+                b.push(x | if n > 0 { 0x80 } else { 0 });
+                if n == 0 {
+                    break;
+                }
+            }
+        }
+        let mut rows: Vec<(u64, &str, &str)> = rows.iter().map(|&(t, p, v)| (hash_key(t), p, v)).collect();
+        rows.sort();
+        let mut pk: Vec<&str> = rows.iter().map(|r| r.1).collect();
+        pk.sort();
+        pk.dedup();
+        let mut vs: Vec<&str> = rows.iter().map(|r| r.2).collect();
+        vs.sort();
+        vs.dedup();
+        let mut b = b"JSVH\x01".to_vec();
+        for table in [&pk, &vs] {
+            vint(table.len() as u64, &mut b);
+            for s in table.iter() {
+                vint(s.len() as u64, &mut b);
+                b.extend_from_slice(s.as_bytes());
+            }
+        }
+        vint(rows.len() as u64, &mut b);
+        for r in &rows {
+            b.extend_from_slice(&r.0.to_le_bytes());
+        }
+        for r in &rows {
+            vint(pk.iter().position(|x| *x == r.1).unwrap() as u64, &mut b);
+            vint(vs.iter().position(|x| *x == r.2).unwrap() as u64, &mut b);
+        }
+        b
+    }
+
+    #[test]
+    fn build_hashes_decode_and_look_up_every_release_of_a_shared_build() {
+        let b = blob(&[("build one", "alpha-lib", "1.0.0"), ("build one", "alpha-lib", "1.0.1"), ("build two", "beta-lib", "2.0.0")]);
+        let h = BuildHashes::decode(&b).unwrap();
+        let mut out = Vec::new();
+        h.lookup(hash_key("build one"), &mut out);
+        assert_eq!(out, [("alpha-lib".to_string(), "1.0.0".to_string()), ("alpha-lib".to_string(), "1.0.1".to_string())]);
+        out.clear();
+        h.lookup(hash_key("no such build"), &mut out);
+        assert!(out.is_empty());
+        assert!(BuildHashes::decode(&b[..b.len() - 1]).is_none(), "a truncated blob is rejected");
+    }
+
+    #[test]
+    fn normalised_build_text_matches_the_builder_rule() {
+        // same rule as tools/libfp/build_hashes.py `normalise`
+        let served = "/**\n * Minified by jsDelivr using Terser v5.0.0.\n * Original file: /npm/x@1.0.0/x.js\n */\nvar a=1;\r\n//# sourceMappingURL=x.min.js.map\n";
+        assert_eq!(normalise_build(served), "var a=1;");
+        assert_eq!(normalise_build("\u{feff}  var a=1;\n/*# sourceMappingURL=a.map */\n\n"), "var a=1;");
+        // a map comment inside code or not alone on its line is kept
+        assert_eq!(normalise_build("var s=\"//# sourceMappingURL=a\";"), "var s=\"//# sourceMappingURL=a\";");
+        // a leading comment that is not jsDelivr's stays
+        assert_eq!(normalise_build("/** lib v1 */\nvar a;"), "/** lib v1 */\nvar a;");
     }
 }

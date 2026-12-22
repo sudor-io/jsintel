@@ -17,10 +17,12 @@ Debian (`wamerican`). Only bigram statistics are shipped, not the word list. Not
     documentation. Kevin Atkinson makes no representations about the suitability of this array
     for any purpose. It is provided "as is" without express or implied warranty.
 
-### Library fingerprints and relations (`crates/jsintel-analyze/data/libfp.json`, `librel.json`)
+### Library fingerprints, relations and version patterns (`crates/jsintel-analyze/data/libfp.json`, `librel.json`, `libver.json`)
 Built by `tools/libfp/` from published npm packages, downloaded from the npm registry or jsDelivr. The files hold
-short identifying string literals, version keys, package names and version numbers taken from those packages. They
-do not hold the packages' code. Each package remains under its own licence, listed in its npm metadata.
+short identifying string literals, version keys, package names and version numbers taken from those packages.
+`libver.json` holds, per package, the short text that precedes the package's own version string in its published
+builds (`tools/libfp/libver.py`). They do not hold the packages' code. Each package remains under its own licence,
+listed in its npm metadata.
 
 ### Built-in advisory table (`crates/jsintel-analyze/src/libs.rs`)
 A small list of package names, affected version ranges and advisory identifiers (CVE/GHSA). It holds identifiers
@@ -30,7 +32,8 @@ bundled.
 ## Version database (separate release asset, optional)
 `versions-v2.vdb.xz`, loaded with `--lib-db`, is built by `tools/libfp/versions_db.py` from published npm packages
 fetched through jsDelivr. It holds function-shape and string features, package names and version numbers for each
-selected release. It does not hold the packages' code. Each package remains under its own licence. jsDelivr and
+selected release, and (from v3; v5 is current) the SHA-256 prefix of each recorded release build with its package and version
+(`tools/libfp/build_hashes.py`). It does not hold the packages' code. Each package remains under its own licence. jsDelivr and
 npm are trademarks of their owners. Their use here implies no endorsement. JSIntel works without this file.
 
 ## Rust crates

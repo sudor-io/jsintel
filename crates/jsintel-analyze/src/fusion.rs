@@ -34,8 +34,15 @@ pub enum Detector {
     VersionAssignment,
     NearestLiteral,
     ReleaseDb,
+    /// The whole file is byte-identical to a published release build (version database hashes).
+    BuildHash,
+    /// A version pattern learned from the library's own published builds (`data/libver.json`),
+    /// or the file name / URL naming the library and its version.
+    LearnedPattern,
 }
 
+/// Detectors a weights file must give (the 0.2 set; newer detectors have defaults, see
+/// `Weights::weight`).
 pub const DETECTORS: [Detector; 7] = [
     Detector::Banner,
     Detector::AstConstant,
@@ -56,6 +63,8 @@ impl Detector {
             Detector::VersionAssignment => "version_assignment",
             Detector::NearestLiteral => "nearest_literal",
             Detector::ReleaseDb => "release_db",
+            Detector::BuildHash => "build_hash",
+            Detector::LearnedPattern => "learned_pattern",
         }
     }
 
@@ -68,14 +77,17 @@ impl Detector {
             Detector::VersionPhrase => "explicit_text",
             Detector::NearestLiteral => "proximity",
             Detector::ReleaseDb => "database",
+            Detector::BuildHash => "exact_build",
+            Detector::LearnedPattern => "explicit_learned",
         }
     }
 
-    /// Conservative-policy tier: 0 library-specific explicit, 1 learned explicit, 2 proximity,
-    /// 3 database.
+    /// Conservative-policy tier: 0 library-specific explicit (and the exact build, and a version
+    /// pattern the library's own releases state their version with), 1 learned explicit,
+    /// 2 proximity, 3 database.
     fn tier(self) -> u8 {
         match self {
-            Detector::Banner | Detector::AstConstant | Detector::RevisionConstant => 0,
+            Detector::Banner | Detector::AstConstant | Detector::RevisionConstant | Detector::BuildHash | Detector::LearnedPattern => 0,
             Detector::VersionPhrase | Detector::VersionAssignment => 1,
             Detector::NearestLiteral => 2,
             Detector::ReleaseDb => 3,
@@ -173,7 +185,13 @@ impl Weights {
     }
 
     fn weight(&self, o: &Observation) -> f64 {
-        self.weights[o.detector.name()] * self.quality[o.attribution.name()]
+        let w = match (self.weights.get(o.detector.name()), o.detector) {
+            (Some(&w), _) => w,
+            (None, Detector::BuildHash) => 1.0,
+            (None, Detector::LearnedPattern) => self.weights.get("version_phrase").copied().unwrap_or(0.0),
+            (None, _) => 0.0,
+        };
+        w * self.quality[o.attribution.name()]
     }
 }
 
@@ -255,7 +273,8 @@ impl Group<'_> {
     fn tier(&self) -> u8 {
         self.members
             .iter()
-            .map(|o| o.detector.tier())
+            // builds that several releases share byte for byte are a tie, like a database fit
+            .map(|o| if o.detector == Detector::BuildHash && o.candidates.len() > 1 { 3 } else { o.detector.tier() })
             .min()
             .unwrap_or(u8::MAX)
     }

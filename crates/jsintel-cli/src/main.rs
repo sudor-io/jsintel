@@ -644,7 +644,12 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
             paint(st, "[secret]"),
             s.kind,
             paint(style::BOLD, &s.value),
-            paint(st, format!("[{class}, {:?}]", s.confidence)),
+            // a low-confidence unknown finding is a lead: shown, and said to be one
+            paint(st, if s.class == jsintel_core::SecretClass::Unknown && s.confidence == jsintel_core::Confidence::Low {
+                format!("[{class}, low confidence: verify]")
+            } else {
+                format!("[{class}, {:?}]", s.confidence)
+            }),
             paint(style::DIM, format!("@{}:{}", s.location.line, s.location.column))
         )?;
         match &s.note {

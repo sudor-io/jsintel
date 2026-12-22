@@ -52,6 +52,8 @@ struct Rule {
     /// Generic rules: apply the reject filters for identifier-like values (off for passwords,
     /// whose own check is stricter about shape and looser about words).
     reject: bool,
+    /// The provider's own documentation of the format (listed in `docs/secret-rules.md`).
+    source: Option<&'static str>,
 }
 
 fn rule(kind: &'static str, class: SecretClass, confidence: Confidence, keywords: &'static [&'static str], re: &str) -> Rule {
@@ -70,6 +72,7 @@ fn rule(kind: &'static str, class: SecretClass, confidence: Confidence, keywords
         classify: None,
         check: None,
         reject: true,
+        source: None,
     }
 }
 
@@ -100,6 +103,10 @@ impl Rule {
     }
     fn no_reject(mut self) -> Self {
         self.reject = false;
+        self
+    }
+    fn source(mut self, url: &'static str) -> Self {
+        self.source = Some(url);
         self
     }
 }
@@ -168,6 +175,86 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule("openai_api_key", Sensitive, Medium, &["openai"], &assign(r"openai[\w.\-]*(?:api_?)?key", r"sk-[A-Za-z0-9_\-]{20,}")),
         rule("twilio_auth_token", Sensitive, Medium, &["twilio"],
              &assign(r"twilio[\w.\-]*(?:auth_?)?(?:token|secret)", r"[0-9a-f]{32}")),
+        // ── formats added in v0.3 (launch-fix step 2): each pattern is written by us from the
+        //    provider's own documentation, recorded in `source` ──
+        rule("doppler_token", Sensitive, High, &["dp.pt.", "dp.st.", "dp.sa."],
+             r"\b(dp\.(?:pt|sa|st(?:\.[a-z0-9_\-]{2,35})?)\.[A-Za-z0-9]{40,44})\b")
+            .random()
+            .source("https://docs.doppler.com/reference/auth-token-formats"),
+        rule("dynatrace_token", Sensitive, High, &["dt0"], r"\b(dt0[A-Za-z][0-9]{2}\.[A-Z0-9]{24}\.[A-Z0-9]{64})\b")
+            .source("https://docs.dynatrace.com/docs/manage/identity-access-management/access-tokens-and-oauth-clients/access-tokens"),
+        rule("newrelic_user_key", Sensitive, High, &["nrak-"], r"\b(NRAK-[A-Z0-9]{27})\b")
+            .random()
+            .source("https://docs.newrelic.com/docs/apis/intro-apis/new-relic-api-keys/"),
+        rule("newrelic_license_key", Sensitive, High, &["nral"], r"\b([A-Za-z0-9]{36}NRAL)\b")
+            .random()
+            .source("https://docs.newrelic.com/docs/apis/intro-apis/new-relic-api-keys/"),
+        rule("launchdarkly_sdk_key", Sensitive, High, &["sdk-"], r"\b(sdk-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b")
+            .source("https://launchdarkly.com/docs/home/account/environment/keys"),
+        rule("launchdarkly_mobile_key", Unknown, Medium, &["mob-"], r"\b(mob-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b")
+            .note("LaunchDarkly mobile key: meant for mobile apps; in web code check which environment it opens")
+            .source("https://launchdarkly.com/docs/home/account/environment/keys"),
+        rule("grafana_service_account_token", Sensitive, High, &["glsa_"], r"\b(glsa_[A-Za-z0-9_]{32,64})\b")
+            .random()
+            .source("https://grafana.com/docs/grafana/latest/administration/service-accounts/migrate-api-keys/"),
+        rule("mpulse_api_key", Public, High, &["go-mpulse"], r"go-mpulse\.net/boomerang/([A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){4})\b")
+            .note("Akamai mPulse API key: public by design (in every page's beacon loader)")
+            .source("https://techdocs.akamai.com/mpulse-boomerang/docs/implementation"),
+        // ── formats added in v0.3 (parity pass): written by us from each provider's documentation ──
+        rule("sentry_user_token", Sensitive, High, &["sntryu_"], r"\b(sntryu_[a-f0-9]{64})\b")
+            .source("https://docs.sentry.io/security-legal-pii/security/token-formats/"),
+        rule("sentry_org_token", Sensitive, High, &["sntrys_", "sntrym_"], r"\b(sntry[sm]_[A-Za-z0-9+/=]{20,}_[A-Za-z0-9+/]{43})")
+            .source("https://docs.sentry.io/security-legal-pii/security/token-formats/"),
+        rule("vault_token", Sensitive, High, &["hvs.", "hvb.", "hvr."], r"\b(hv[sbr]\.[A-Za-z0-9_\-]{24,})")
+            .random()
+            .source("https://developer.hashicorp.com/vault/docs/concepts/tokens"),
+        rule("contentful_pat", Sensitive, High, &["cfpat-"], r"\b(CFPAT-[A-Za-z0-9_\-]{40,})")
+            .random()
+            .source("https://www.contentful.com/help/scim-faq/"),
+        rule("mailchimp_api_key", Sensitive, High, &["-us"], r"\b([0-9a-f]{32}-us[0-9]{1,2})\b")
+            .random()
+            .source("https://mailchimp.com/developer/marketing/guides/marketing-api-conventions/"),
+        rule("databricks_token", Sensitive, High, &["dapi"], r"\b(dapi[0-9a-f]{32}(?:-[0-9])?)\b")
+            .random()
+            .source("https://docs.databricks.com/aws/en/dev-tools/databricks-sql-cli"),
+        rule("docker_hub_token", Sensitive, High, &["dckr_pat_", "dckr_oat_"], r"\b(dckr_(?:pat|oat)_[A-Za-z0-9_\-]{20,})")
+            .random()
+            .source("https://docs.docker.com/reference/api/ai-governance/latest"),
+        rule("heroku_token", Sensitive, High, &["hrku-"], r"\b(HRKU-[A-Za-z0-9_\-]{36,60})\b")
+            .random()
+            .source("https://devcenter.heroku.com/articles/oauth"),
+        rule("planetscale_token", Sensitive, High, &["pscale_"], r"\b(pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.\-]{32,})")
+            .random()
+            .source("https://planetscale.com/docs/postgres/connecting"),
+        rule("square_access_token", Sensitive, High, &["sq0atp-"], r"\b(sq0atp-[A-Za-z0-9_\-]{22,})")
+            .random()
+            .source("https://developer.squareup.com/blog/oauth-with-php-part-two-refreshing-revoking-tokens/"),
+        rule("flutterwave_secret_key", Sensitive, High, &["flwseck"], r"\b(FLWSECK(?:_TEST)?-[A-Za-z0-9]{32}-X)\b")
+            .source("https://developer.flutterwave.com/docs/authentication"),
+        rule("replicate_api_token", Sensitive, High, &["r8_"], r"\b(r8_[A-Za-z0-9]{37})\b")
+            .random()
+            .source("https://replicate.com/docs/topics/security/api-tokens"),
+        rule("pulumi_access_token", Sensitive, High, &["pul-"], r"\b(pul-[A-Za-z0-9]{40})\b")
+            .random()
+            .source("https://www.pulumi.com/docs/reference/cloud-rest-api/personal-access-tokens/"),
+        rule("groq_api_key", Sensitive, High, &["gsk_"], r"\b(gsk_[A-Za-z0-9]{48,56})\b")
+            .random()
+            .source("https://console.groq.com/docs/production-readiness/security-onboarding"),
+        rule("square_application_id", Public, High, &["sq0idp-", "sq0idb-"], r"\b((?:sandbox-)?sq0id[pb]-[A-Za-z0-9_\-]{22})\b")
+            .note("Square application (client) ID: a public identifier")
+            .source("https://developer.squareup.com/reference/square/o-auth-api/obtain-token"),
+        rule("flutterwave_public_key", Public, High, &["flwpubk"], r"\b(FLWPUBK(?:_TEST)?-[A-Za-z0-9]{32}-X)\b")
+            .note("Flutterwave public key: meant for client-side code")
+            .source("https://developer.flutterwave.com/docs/authentication"),
+        rule("razorpay_key_id", Public, High, &["rzp_live_", "rzp_test_"], r"\b(rzp_(?:live|test)_(?:partner_|oauth_)?[A-Za-z0-9]{14,})\b")
+            .note("Razorpay key ID: public by design (the Checkout `key`); the key secret must stay on the server")
+            .source("https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps"),
+        rule("adyen_client_key", Public, High, &["clientkey", "client_key"], &assign(r"client_?key", r"(?:live|test)_[A-Za-z0-9]{20,}"))
+            .note("Adyen client key: public by design (client-side authentication only)")
+            .source("https://docs.adyen.com/development-resources/client-side-authentication"),
+        rule("braintree_tokenization_key", Public, High, &["production_", "sandbox_"], r#"["'`]((?:production|sandbox)_[a-z0-9]{8}_[a-z0-9]{16})["'`]"#)
+            .note("Braintree tokenization key: reduced privilege, meant to ship with client code")
+            .source("https://developer.paypal.com/braintree/docs/guides/authorization/tokenization-key/javascript/v3/"),
         // ── keys and tokens identified by structure ─────────────────────────────────
         // Key material must follow: UI placeholders ("Begins with -----BEGIN RSA PRIVATE
         // KEY-----") are not keys. Newlines may be real or escaped (`\n` in a JS string).
@@ -254,16 +341,18 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
              ))
             .random()
             .generic(class_from_name),
-        // ── weak names: a bare `key` (`const key = …`, `keys = […]`, `CONFIG_KEY: …`) holding key
-        // material. Key-named slots mostly hold React keys, message ids and storage keys, so the
-        // value must carry the evidence: random for its alphabet, no words (word list and bigram
-        // model), not an id or a bare hash. On the real-world corpus (dev+cal) none of 2 859
-        // key-named values passes.
-        rule("high_entropy_string", Unknown, Low, &["key"],
-             r#"(?i)["'\[]?([A-Za-z0-9_.$-]*?key(?:s|[_-]?lines?)?)["']?\]?[ \t]*[:=][ \t]*["'`]([^\s"'`]{16,256})["'`]"#)
+        // ── generic key rule (v0.3, replaces `high_entropy_string`): a key-like name — a bare or
+        // qualified `key`/`keys`, a `…token`/`…secret` the credential-name rule above did not
+        // take, a client or application id — holding a value that carries the evidence itself:
+        // random for its length and alphabet (`randomness`), no words (word list, SCOWL-based
+        // wordiness), not a digest, CSS class, translation or (outside a provider-named slot) an
+        // id or bare hash. Key-named slots mostly hold React keys, message ids and storage keys:
+        // the value decides. Reported as unknown, low confidence: a lead to verify.
+        rule("generic_api_key", Unknown, Low, &["key", "token", "secret", "clientid", "client_id", "client-id", "appid", "app_id", "app-id", "applicationid"],
+             r#"(?i)["'\[]?([A-Za-z0-9_.$-]*?(?:key(?:s|[_-]?lines?)?|token|secret|client[_-]?id|app(?:lication)?[_-]?id))["']?\]?[ \t]*[:=][ \t]*["'`]([^\s"'`]{16,256})["'`]"#)
             .random()
-            .generic(weak_key_class)
-            .note("random-looking value under a generic `key` name: verify whether it is a credential"),
+            .generic(generic_key_class)
+            .note("random-looking value under a key-like name, in no known provider format: verify whether it is a credential"),
         rule("url_secret_param", Sensitive, Low, &["key=", "token=", "secret="],
              r#"(?i)[?&](api[_-]?key|apikey|access[_-]?token|auth[_-]?token|client[_-]?secret|secret|token|key)=([A-Za-z0-9_\-.~+/]{16,128}={0,2})"#)
             .random()
@@ -274,20 +363,27 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     .collect()
 });
 
-/// The rule table as documentation rows: (kind, class, note), one row per kind in rule order;
+/// The rule table as documentation rows: (kind, class, note, source), one row per kind in rule order;
 /// generic credential-name rules have no fixed class (`None`). `docs/secret-rules.md` is generated
 /// from this and a test keeps the two in sync.
-pub fn rule_table() -> Vec<(&'static str, Option<SecretClass>, Option<&'static str>)> {
-    let mut out: Vec<(&'static str, Option<SecretClass>, Option<&'static str>)> = Vec::new();
+pub fn rule_table() -> Vec<SecretRuleRow> {
+    let mut out: Vec<SecretRuleRow> = Vec::new();
     for r in RULES.iter() {
-        if out.iter().any(|(k, _, _)| *k == r.kind) {
+        if let Some(row) = out.iter_mut().find(|row| row.0 == r.kind) {
+            if row.3.is_none() {
+                row.3 = r.source;
+            }
             continue;
         }
         let class = if r.generic || r.kind == "jwt" { None } else { Some(r.class) };
-        out.push((r.kind, class, r.note));
+        out.push((r.kind, class, r.note, r.source));
     }
     out
 }
+
+/// (kind, class or `None` when decided by evidence, note, the provider documentation the format
+/// was written from).
+pub type SecretRuleRow = (&'static str, Option<SecretClass>, Option<&'static str>, Option<&'static str>);
 
 static PREFILTER: LazyLock<(AhoCorasick, Vec<&'static str>)> = LazyLock::new(|| {
     let mut words: Vec<&'static str> = RULES.iter().flat_map(|r| r.keywords.iter().copied()).collect();
@@ -391,8 +487,43 @@ const KEY_NOT: &[&str] = &[
     "props", "attr", "data", "meta", "symbol", "prefix", "suffix", "lookup", "dict", "enum", "mode", "option",
 ];
 
-/// `high_entropy_string`: a key-named slot whose value carries the evidence itself.
-fn weak_key_class(caps: &regex::Captures) -> Option<SecretClass> {
+/// A Firebase app ID (`1:<project number>:web:<hex>`, also `android`/`ios`): the public
+/// identifier in every Firebase config object, not a credential.
+fn firebase_app_id(v: &str) -> bool {
+    let p: Vec<&str> = v.split(':').collect();
+    p.len() == 4
+        && p[0].bytes().all(|b| b.is_ascii_digit())
+        && !p[0].is_empty()
+        && p[1].len() >= 6
+        && p[1].bytes().all(|b| b.is_ascii_digit())
+        && matches!(p[2], "web" | "android" | "ios")
+        && !p[3].is_empty()
+        && p[3].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Slots that hold a value the server generated for one page view or request: form and post keys,
+/// anti-forgery and verification tokens, paging cursors, feedback and click-tracking tokens. Not
+/// credentials (measured: 11 of 60 new generic findings on the real-world corpus were such values).
+const PER_VISIT_WORDS: &[&str] = &[
+    "form", "post", "feedback", "tracking", "click", "continuation", "cursor", "page", "authenticity", "verification",
+    "antiforgery", "requestverification", "nonce", "csrf", "xsrf", "captcha", "challenge", "state", "visit", "view",
+];
+const PER_VISIT_NAMES: &[&str] = &[
+    "formkey", "postkey", "form_key", "sesskey", "formhash", "formtoken", "pagetoken", "nextpagetoken", "feedbacktoken",
+    "clicktrackingparams", "authenticity_token", "__requestverificationtoken", "requestverificationtoken", "wpnonce",
+    "_wpnonce", "continuationtoken", "synctoken",
+];
+
+fn per_visit_slot(name: &str) -> bool {
+    // the slot's own name: the last part of `a.b["formkey"]`, `cfg['form_key']`, `x.postkey`
+    let slot = name.split(['.', '[', ']', '"', '\'', '`']).filter(|p| !p.is_empty()).last().unwrap_or(name);
+    let lower = slot.to_ascii_lowercase();
+    PER_VISIT_NAMES.contains(&lower.as_str())
+        || name_words(slot).iter().any(|w| PER_VISIT_WORDS.contains(&w.as_str()) || PER_VISIT_NAMES.contains(&w.as_str()))
+}
+
+/// `generic_api_key`: a key-like slot whose value carries the evidence itself.
+fn generic_key_class(caps: &regex::Captures) -> Option<SecretClass> {
     let name = caps.get(1).map_or("", |m| m.as_str());
     let value = caps.get(2).map_or("", |m| m.as_str());
     let mut words = core_words(name);
@@ -400,13 +531,33 @@ fn weak_key_class(caps: &regex::Captures) -> Option<SecretClass> {
         words.pop();
     }
     let last = words.last().map(String::as_str).unwrap_or("");
-    if !matches!(last, "key" | "keys") || words.iter().any(|w| KEY_NOT.contains(&w.as_str())) {
+    let prev = words.len().checked_sub(2).map(|i| words[i].as_str()).unwrap_or("");
+    // `clientId`, `client_id`, `appId`, `applicationId` (one word when written in lower case)
+    let id_name = (last == "id" && matches!(prev, "client" | "app" | "application")) || matches!(last, "clientid" | "appid" | "applicationid");
+    let key_name = matches!(last, "key" | "keys" | "token" | "secret") || last.ends_with("key") || last.ends_with("token") || last.ends_with("secret");
+    if !(key_name || id_name) {
+        return None;
+    }
+    // anti-forgery tokens, nonces and the other non-credential qualifiers (`id` itself is the
+    // carrier word of a client/app id, not a qualifier there)
+    let qualifiers = if id_name { &words[..words.len().saturating_sub(if last == "id" { 2 } else { 1 })] } else { &words[..words.len() - 1] };
+    if words.iter().any(|w| matches!(w.as_str(), "csrf" | "xsrf" | "nonce" | "csrftoken" | "xsrftoken"))
+        || qualifiers.iter().any(|w| KEY_NOT.contains(&w.as_str()))
+        || per_visit_slot(name)
+    {
         return None;
     }
     let body = crate::randomness::strip_prefix(value);
     let uuid_tail = value.len() >= 27 && value.get(value.len() - 27..).is_some_and(|t| is_uuid(&format!("00000000-{t}")));
-    // a hash or UUID shape under a generic name is as likely a content hash or an id
-    if is_uuid(value) || uuid_tail || is_bare_hash(value) || crate::randomness::wordiness(body) >= 0.4 || value.starts_with("eyJ") {
+    if crate::randomness::wordiness(body) >= 0.4 || value.starts_with("eyJ") || firebase_app_id(value) {
+        return None;
+    }
+    // A hash or UUID shape is as likely a content hash or an id: kept only in a slot that names a
+    // provider (`mpulseApiKey`, `instrumentationKey`) or holds a client/application id, which is
+    // what such values identify.
+    // (the slot's own name only: in `labels.key` the object name is no provider)
+    let slot = name.rsplit('.').next().unwrap_or(name);
+    if (is_uuid(value) || uuid_tail || is_bare_hash(value)) && !(id_name || names_a_provider(slot)) {
         return None;
     }
     Some(Unknown)
@@ -824,6 +975,8 @@ pub struct Candidate {
 /// One rule hit in some text: rule index (lower = more specific), offset, value, kind, class.
 struct Hit {
     rank: usize,
+    /// found by a credential-name rule (no provider format)
+    generic: bool,
     start: usize,
     value: String,
     kind: &'static str,
@@ -872,6 +1025,11 @@ pub fn find_all(src: &str, lines: &LineIndex, show: bool, candidates: &[Candidat
             occ.push((h, c.at, c.name.clone(), example, 1));
         }
     }
+    // A specific rule wins over a generic one: a name-only finding whose value holds, or is part
+    // of, a value a provider rule found (in either layer) is that provider's credential, already
+    // reported (`apiKey: "Bearer <token>"` next to the token's own finding).
+    let specific: Vec<String> = occ.iter().filter(|o| !o.0.generic).map(|o| o.0.value.clone()).collect();
+    occ.retain(|o| !o.0.generic || !specific.iter().any(|v| v.len() >= 16 && (o.0.value.contains(v.as_str()) || (o.0.value.len() >= 16 && v.contains(o.0.value.as_str())))));
     // One finding per distinct value. The strongest occurrence speaks for it: the more specific
     // rule, then a live assignment over a documentation example, then the raw text, then the
     // earliest. The other places it occurs are kept as `also_at`.
@@ -1043,7 +1201,7 @@ fn scan(src: &str) -> Vec<Hit> {
                     continue;
                 }
                 let name = caps.get(1).map_or("", |m| m.as_str());
-                if rule.generic && matches!(rule.kind, "generic_secret" | "high_entropy_string" | "url_secret_param") && digest_value(name, value) {
+                if rule.generic && matches!(rule.kind, "generic_secret" | "generic_api_key" | "url_secret_param") && digest_value(name, value) {
                     continue;
                 }
                 // Passwords: never in a translation table; a login context (user key, sign-in
@@ -1075,7 +1233,7 @@ fn scan(src: &str) -> Vec<Hit> {
                     "password_literal" => Low,
                     _ => rule.confidence,
                 };
-                out.push(Hit { rank, start, value: value.to_string(), kind: rule.kind, class, note, confidence });
+                out.push(Hit { rank, generic: rule.generic, start, value: value.to_string(), kind: rule.kind, class, note, confidence });
             }
         }
     }

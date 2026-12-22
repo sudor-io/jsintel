@@ -39,6 +39,16 @@ Use the optional version database (see [Installation](02-installation.md#optiona
 jsintel --lib-db ./jsintel-versions-v2.vdb ./dist
 ```
 
+From database v3, a file that is byte for byte a published release build (as jsDelivr or npm serve it,
+or with only its source-map comment removed) is reported with that exact version (`build_hash` in
+`version_evidence`). Without the database, JSIntel still reads a version from a banner, the library's own
+version constant, a version pattern learned from the library's published builds (`learned_pattern`), or a
+file name such as `jquery-3.5.1.min.js`.
+
+An application's release identifier (`SENTRY_RELEASE`, `release`, `buildId`, `appVersion`) is never taken as
+a library version, and neither is a version with a commit hash or an unusual pre-release tag that only nearby
+code ties to the library.
+
 ## Reading the results (JSON)
 
 | Field | Meaning |

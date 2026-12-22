@@ -121,7 +121,7 @@ fn digests_and_integrity_values_are_not_reported() {
     src.push_str("const saltKey = \"Wp4sT3sdPmqMDytNboocPl97nRo8Xn+bLU9qjA4rTW8=\";\n");
     src.push_str("const sri = \"sha384-Mz8Qp1Rk5Wt9Yb3Nc7Hd2Jf6Lg0Ks4Ov8Ui2Ea5Tr1Ym9Pq3Zx7Cv6Bn0Al4Sd8\";\n");
     let r = run(&src);
-    let noisy: Vec<_> = r.secrets.iter().filter(|s| matches!(s.kind.as_str(), "password_literal" | "high_entropy_string" | "generic_secret")).collect();
+    let noisy: Vec<_> = r.secrets.iter().filter(|s| matches!(s.kind.as_str(), "password_literal" | "generic_api_key" | "generic_secret")).collect();
     assert!(noisy.is_empty(), "{noisy:?}");
 }
 

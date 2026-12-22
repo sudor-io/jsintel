@@ -27,9 +27,9 @@ Usage:
   versions_db.py fnanchors PLAN.json FEATURES_DIR LIBFP.json OUT.json [DEPS.json]
       Function fingerprints that identify each package (unique to it, bundlers allowed; in at
       least half of its releases), for the identity table (`popular.py build --fn-anchors`).
-  versions_db.py pack SHARD_DIR OUT.vdb
+  versions_db.py pack SHARD_DIR OUT.vdb [--hashes HASHES.bin]
       The shards into one container (read by `jsintel --lib-db OUT.vdb`); only changed packages need
-      new shards before re-packing.
+      new shards before re-packing. --hashes adds the whole-file build hashes (`build_hashes.py`).
   versions_db.py eval PLAN.json FEATURES_DIR [--train default|esm|both] [--test default|esm]
       Cross-build attribution: database from one build of every release, queries from the other.
 
@@ -496,21 +496,29 @@ def fn_anchors(plan_file, feat_dir, libfp, out, per_package=24, deps_file=None):
     print(f"{len(res)} packages with function anchors ({sum(len(v) for v in res.values())}) -> {out}")
 
 
-def pack(shard_dir, out):
+HASHES_ENTRY = "\0hashes"  # reserved index name: never a package name (engines before 0.3 ignore it)
+
+
+def pack(shard_dir, out, hashes=None):
     """Shards of `shard_dir` (index.json + <package>.vdb) into one container file:
     b"JSVDB" u8 format=1, u32 index length, index (varint count; per package varint-prefixed
-    name, varint offset, varint length; then a varint-prefixed JSON metadata string), shards."""
+    name, varint offset, varint length; then a varint-prefixed JSON metadata string), shards.
+    With `hashes` (a `build_hashes.py` blob), it is stored as one more entry under the reserved
+    name `\\0hashes`, after the packages; the metadata records it."""
     idx = json.load(open(shard_dir / "index.json"))
     names = sorted(idx["packages"])
     blobs, entries, off = [], bytearray(), 0
-    entries += varint(len(names))
-    for name in names:
-        b = (shard_dir / f"{popular.slug(name)}.vdb").read_bytes()
+    extra = [(HASHES_ENTRY, Path(hashes).read_bytes())] if hashes else []
+    entries += varint(len(names) + len(extra))
+    for name, b in [(n, (shard_dir / f"{popular.slug(n)}.vdb").read_bytes()) for n in names] + extra:
         nb = name.encode()
         entries += varint(len(nb)) + nb + varint(off) + varint(len(b))
         blobs.append(b)
         off += len(b)
-    meta = json.dumps({k: v for k, v in idx.items() if k != "packages"} | {"packages": len(names), "releases": sum(x["releases"] for x in idx["packages"].values())}).encode()
+    meta = {k: v for k, v in idx.items() if k != "packages"} | {"packages": len(names), "releases": sum(x["releases"] for x in idx["packages"].values())}
+    if extra:
+        meta["build_hashes"] = {"bytes": len(extra[0][1]), "format": 1}
+    meta = json.dumps(meta).encode()
     entries += varint(len(meta)) + meta
     with open(out, "wb") as f:
         f.write(b"JSVDB" + bytes([1]) + struct.pack("<I", len(entries)) + bytes(entries))
@@ -610,7 +618,7 @@ def main():
     elif cmd == "fnanchors":
         fn_anchors(sys.argv[2], Path(sys.argv[3]), sys.argv[4], sys.argv[5], deps_file=sys.argv[6] if len(sys.argv) > 6 else None)
     elif cmd == "pack":
-        pack(Path(sys.argv[2]), Path(sys.argv[3]))
+        pack(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[sys.argv.index("--hashes") + 1] if "--hashes" in sys.argv else None)
     elif cmd == "eval":
         tr = sys.argv[sys.argv.index("--train") + 1] if "--train" in sys.argv else "esm"
         te = sys.argv[sys.argv.index("--test") + 1] if "--test" in sys.argv else "default"
