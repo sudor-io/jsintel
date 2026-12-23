@@ -2,6 +2,9 @@
 
 ## Unreleased (0.3.0 development)
 
+**Licence:** JSIntel is now under the MIT License, so commercial use is free too. Earlier versions were released under
+the PolyForm Noncommercial License 1.0.0.
+
 Upgrading from 0.2.0:
 - **Secret kind renamed:** `high_entropy_string` is now `generic_api_key` (same role: a random-looking value under a
   key-like name, unknown class, low confidence). It also covers `…token`/`…secret` names the credential-name rule

@@ -403,7 +403,5 @@ Crawl only applications you own or are authorised to test. See
 
 ## Licence
 
-JSIntel is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md):
-free for noncommercial use (personal, research, education, nonprofit and public-sector use as
-the licence defines it). Commercial use needs a separate licence — see
-[COMMERCIAL-LICENSING.md](COMMERCIAL-LICENSING.md). Citation: [CITATION.cff](CITATION.cff).
+JSIntel is open source under the [MIT License](LICENSE.md). Bundled data and Rust crates keep their own
+licences, listed in [THIRD_PARTY.md](THIRD_PARTY.md). Citation: [CITATION.cff](CITATION.cff).

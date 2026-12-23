@@ -4,7 +4,7 @@ title: "JSIntel: static JavaScript analysis for attack-surface discovery"
 type: software
 version: "0.2.0"
 date-released: "2026-12-18"
-license: "PolyForm-Noncommercial-1.0.0"
+license: "MIT"
 authors:
   - name: "The JSIntel Authors"
 repository-code: "https://github.com/sudor-io/jsintel"

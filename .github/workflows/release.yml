@@ -191,7 +191,7 @@ jobs:
           cp LICENSE.md NOTICE THIRD_PARTY.md README.md RESPONSIBLE-USE.md CHANGELOG.md "dist/$name/"
           {
             echo "JSIntel ${TAG} (${TARGET})"
-            echo "Licence: PolyForm Noncommercial 1.0.0 (LICENSE.md). Use only on targets you are authorised to test (RESPONSIBLE-USE.md)."
+            echo "Licence: MIT (LICENSE.md). Use only on targets you are authorised to test (RESPONSIBLE-USE.md)."
             echo
             echo "Examples:"
             echo "  jsintel samples/                       analyse local files"
@@ -340,7 +340,7 @@ jobs:
 
           The binaries are not code-signed: macOS may require removing the quarantine attribute (\`xattr -d com.apple.quarantine jsintel\`) and Windows SmartScreen may warn on first run.
 
-          Licence: PolyForm Noncommercial 1.0.0. Known issues: see the README. Use only on targets you are authorised to test.
+          Licence: MIT. Known issues: see the README. Use only on targets you are authorised to test.
           EOF
           gh release create "$TAG" --verify-tag --prerelease \
             --title "JSIntel $TAG" --notes-file notes.md \

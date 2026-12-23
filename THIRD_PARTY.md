@@ -1,6 +1,6 @@
 # Third-party notices
 
-JSIntel is licensed under the PolyForm Noncommercial License 1.0.0 (`LICENSE.md`). It includes or is built from
+JSIntel is licensed under the MIT License (`LICENSE.md`). It includes or is built from
 the third-party material below, each under its own licence.
 
 ## Data compiled into the binary
