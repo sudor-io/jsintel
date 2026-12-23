@@ -119,6 +119,15 @@ pub struct ScriptRef {
     pub source: ScriptSource,
 }
 
+/// A link to a page in an HTML document's markup: where a visitor can go, not what the page's code
+/// calls. Kept apart from `Endpoint`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageLink {
+    /// As written, entities decoded and the fragment removed.
+    pub url: String,
+    pub location: Location,
+}
+
 /// A GraphQL operation found in the code.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct GraphqlOp {
@@ -198,7 +207,8 @@ pub struct Library {
     /// What identified the library: `banner` (a banner names a known package), `fingerprint`
     /// (strings unique to it), `function-fingerprint`, `version-db` (code that fits its
     /// releases), `lockstep` (packages it releases in lockstep), `licence-banner`,
-    /// `banner-unverified`, `sourcemap-path`.
+    /// `banner-unverified`, `sourcemap-path`, `api-constant` (its own published API or
+    /// registration, by name: `window.next`, what React DOM registers).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub identity_basis: Vec<String>,
     /// `high`, `medium` or `low`: how often findings identified this way named a library that was
@@ -304,6 +314,10 @@ pub struct Report {
     /// Other scripts this file can load (lazy chunks, dynamic imports, manifests).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub scripts: Vec<ScriptRef>,
+    /// Page links of an HTML document (`<a href>`, frames, canonical and alternate pages) that are
+    /// not already endpoints, one per URL.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub links: Vec<PageLink>,
     /// Client-side routes (router configs, Next.js pages).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub routes: Vec<String>,

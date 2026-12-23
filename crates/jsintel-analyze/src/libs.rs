@@ -613,9 +613,10 @@ fn version_line(text: &str) -> Option<(String, usize, bool)> {
 static BANNER_FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9.-]*?)\.(?:production|development)(?:\.min)?\.js\b").unwrap());
 
-/// Any version-shaped string literal.
+/// Any version-shaped string literal. In the quoted patterns a pre-release may hold hyphens
+/// (React's `19.3.0-canary-<hash>-<date>`); `hyphen_release` says which of those are releases.
 static SEMVER_LIT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)["']"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)["']"#).unwrap());
 
 /// What may follow a version phrase before the version: `: `, `- `, `v`, `version `; or comment
 /// decoration and a URL up to an explicit "Version:" (" * http://chartjs.org/ * Version: 2.7.3").
@@ -648,7 +649,7 @@ fn core(positions: &[usize], gap: usize) -> Vec<usize> {
 /// as Babel names it), `get version(){return"1.5.1"}`.
 static VERSION_GETTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?:key\s*:\s*["']([A-Za-z_$][\w$]*)["']\s*,\s*get\s*:\s*function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\)\s*\{|\bget\s+([A-Za-z_$][\w$]*)\s*\(\)\s*\{)\s*return\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)["']"#,
+        r#"(?:key\s*:\s*["']([A-Za-z_$][\w$]*)["']\s*,\s*get\s*:\s*function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\)\s*\{|\bget\s+([A-Za-z_$][\w$]*)\s*\(\)\s*\{)\s*return\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)["']"#,
     )
     .unwrap()
 });
@@ -660,7 +661,7 @@ static THREE_REVISION: LazyLock<Regex> =
 /// `NAME = "1.2.3"`, `NAME: '1.2.3'`, `"NAME": "v1.2.3"`, `obj.NAME = …`, `obj['NAME'] = …`
 /// (groups: object, if any; name; version).
 static VERSION_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:([A-Za-z_$][\w$]*)(?:\.|\[["']))?([A-Za-z_$][\w$]*)["']?\]?\s*[:=]\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)["']"#).unwrap()
+    Regex::new(r#"(?:([A-Za-z_$][\w$]*)(?:\.|\[["']))?([A-Za-z_$][\w$]*)["']?\]?\s*[:=]\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)["']"#).unwrap()
 });
 
 /// Version patterns learned from each library's own published builds (`data/libver.json`, built
@@ -753,6 +754,13 @@ fn odd_prerelease(v: &str) -> Option<&'static str> {
     (!USUAL_PRERELEASE.contains(&tag.to_ascii_lowercase().as_str())).then_some("has a pre-release tag no library release uses")
 }
 
+/// A version literal whose pre-release holds a hyphen is read only when its tag is a usual one
+/// (`19.3.0-canary-…`): `1.2.3-build-77` is a build number, and must not be taken as the nearest
+/// literal in place of a real version. Versions without such a hyphen are judged later.
+fn hyphen_release(v: &str) -> bool {
+    v.split_once('-').is_none_or(|(_, pre)| !pre.contains('-')) || odd_prerelease(v).is_none()
+}
+
 /// An application's release identifier just before a version literal: `SENTRY_RELEASE={id:"…"}`,
 /// `release: "…"`, `buildId = "…"`, `appVersion: "…"`. Such a value names the deployment, never a
 /// library's version. `at` is the offset of the version text.
@@ -833,9 +841,53 @@ struct ConstVisitor<'v, 'c> {
     resolved: Vec<(String, String, usize, Option<String>)>,
     /// three.js `X.REVISION = e` where `e` resolves to "145"
     three_revision: Option<(String, Option<usize>)>,
+    /// Assignments to the static members of UAParser's public API: (object, member, offset, the
+    /// version `VERSION` is set to).
+    ua_members: Vec<(String, &'static str, usize, Option<(String, Option<usize>)>)>,
+    /// Next.js's client entry publishes itself as `window.next = {version, …}`: offset, and the
+    /// version when it resolves here.
+    next_global: Option<(usize, Option<(String, Option<usize>)>)>,
+    /// Up to Next.js 11 the entry publishes its whole module, `window.next = n`: offset. The name
+    /// alone is too common; the caller also asks for the entry's own data block.
+    next_module: Option<usize>,
 }
 
-static FULL_SEMVER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$").unwrap());
+/// UAParser's documented static members (`UAParser.VERSION`, `.BROWSER`, …): property names a
+/// minifier keeps. An object that has them all is the parser, whatever it is called.
+const UA_MEMBERS: &[&str] = &["VERSION", "BROWSER", "CPU", "DEVICE", "ENGINE", "OS"];
+/// They are set next to each other.
+const UA_REACH: usize = 1_500;
+
+/// Next.js's client entry (`packages/next/src/client/index.tsx`, MIT) exports its version just
+/// before a helper that copies array-likes with `[].slice.call`: the version, when
+/// `window.next = {version: x.version}` reads it through another module of the bundle.
+static NEXT_VERSION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"["'](\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)["'][^"']{0,160}?\[\]\.slice\.call\("#).unwrap());
+
+/// The page data only Next.js's client entry reads.
+static NEXT_DATA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"getElementById\(["']__NEXT_DATA__["']\)"#).unwrap());
+
+/// Next.js's version in its client entry: next to the entry's helper, else the only version
+/// literal in the file.
+fn next_version(src: &str) -> Option<(String, Option<usize>)> {
+    let one = |re: &Regex| {
+        let found: BTreeMap<String, usize> =
+            re.captures_iter(src).filter(|c| hyphen_release(&c[1])).filter_map(|c| Some((c[1].to_string(), c.get(1)?.start()))).collect();
+        (found.len() == 1).then(|| found.into_iter().next()).flatten()
+    };
+    one(&NEXT_VERSION).or_else(|| one(&SEMVER_LIT)).map(|(v, at)| (v, Some(at)))
+}
+
+/// The version of the object that has UAParser's whole static API.
+fn ua_parser_version(members: &[(String, &'static str, usize, Option<(String, Option<usize>)>)]) -> Option<(String, Option<usize>)> {
+    members.iter().find_map(|(obj, _, at, v)| {
+        let v = v.as_ref()?;
+        let all = UA_MEMBERS.iter().all(|m| members.iter().any(|(o, k, p, _)| o == obj && k == m && p.abs_diff(*at) <= UA_REACH));
+        all.then(|| v.clone())
+    })
+}
+
+static FULL_SEMVER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$").unwrap());
 
 /// Offset of a string literal's text (after the quote and an optional `v`).
 fn literal_offset(e: &Expression, value: &str) -> Option<usize> {
@@ -853,7 +905,7 @@ impl ConstVisitor<'_, '_> {
         }
         let v = self.b.resolve(e)?.as_literal()?;
         let v = v.strip_prefix('v').unwrap_or(&v).to_string();
-        (FULL_SEMVER.is_match(&v)).then_some(v)
+        (FULL_SEMVER.is_match(&v) && hyphen_release(&v)).then_some(v)
     }
 
     fn literal(&self, e: &Expression) -> Option<(String, Option<usize>)> {
@@ -869,6 +921,25 @@ impl ConstVisitor<'_, '_> {
 impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
     fn visit_assignment_expression(&mut self, it: &oxc_ast::ast::AssignmentExpression<'a>) {
         if let oxc_ast::ast::AssignmentTarget::StaticMemberExpression(m) = &it.left {
+            if let Expression::Identifier(o) = &m.object {
+                if let Some(k) = UA_MEMBERS.iter().find(|k| **k == m.property.name.as_str()) {
+                    let v = if *k == "VERSION" { self.literal(unwrap(&it.right)) } else { None };
+                    self.ua_members.push((o.name.to_string(), *k, it.span.start as usize, v));
+                }
+                if m.property.name == "next" && matches!(o.name.as_str(), "window" | "self" | "globalThis") && self.next_global.is_none() {
+                    if let Expression::ObjectExpression(x) = unwrap(&it.right) {
+                        let version = x.properties.iter().find_map(|p| match p {
+                            ObjectPropertyKind::ObjectProperty(p) if !p.computed && p.key.static_name().as_deref() == Some("version") => Some(&p.value),
+                            _ => None,
+                        });
+                        if let Some(v) = version {
+                            self.next_global = Some((it.span.start as usize, self.literal(unwrap(v))));
+                        }
+                    } else if matches!(unwrap(&it.right), Expression::Identifier(_)) {
+                        self.next_module.get_or_insert(it.span.start as usize);
+                    }
+                }
+            }
             if DB.version_names.contains(m.property.name.as_str()) {
                 if let Some(v) = self.through_variable(unwrap(&it.right)) {
                     let obj = match &m.object {
@@ -916,6 +987,14 @@ impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
         if let Some((v, at)) = prop("jquery").and_then(|e| self.literal(unwrap(e))) {
             self.found.push(("jquery".into(), v, "jQuery.fn.jquery".into(), at));
         }
+        // What React DOM registers with the developer tools: `{bundleType: 0, version: "18.2.0",
+        // rendererPackageName: "react-dom", …}` names the package and its version together.
+        // (Renderers other than React's own put React's version or theirs there.)
+        if prop("rendererPackageName").and_then(|e| self.b.resolve(unwrap(e))).and_then(|t| t.as_literal()).as_deref() == Some("react-dom") {
+            if let Some((v, at)) = prop("version").and_then(|e| self.literal(unwrap(e))) {
+                self.found.push(("react-dom".into(), v, REACT_DOM_CONST.into(), at));
+            }
+        }
         // angular.version = { full: "1.8.2", major: 1, …, codeName: "…" }
         if prop("codeName").is_some() {
             if let Some((v, at)) = prop("full").and_then(|e| self.literal(unwrap(e))) {
@@ -927,6 +1006,13 @@ impl<'a> Visit<'a> for ConstVisitor<'_, '_> {
         walk::walk_object_expression(self, it);
     }
 }
+
+/// Constants whose place names the package by itself (its own published API or registration), as
+/// good as a fingerprint for identity.
+const REACT_DOM_CONST: &str = "version React DOM registers with the developer tools";
+const NEXT_CONST: &str = "window.next.version";
+const UA_CONST: &str = "UAParser.VERSION";
+const API_CONSTS: &[&str] = &[REACT_DOM_CONST, NEXT_CONST, UA_CONST];
 
 /// String literals whose source text has escapes: decoded value and offset.
 struct EscapedLiterals<'s>(Vec<(&'s str, usize)>);
@@ -1230,14 +1316,24 @@ pub fn find(
     }
 
     // 3. AST version constants.
-    let mut v = ConstVisitor { b, found: Vec::new(), resolved: Vec::new(), three_revision: None };
+    let mut v = ConstVisitor { b, found: Vec::new(), resolved: Vec::new(), three_revision: None, ua_members: Vec::new(), next_global: None, next_module: None };
     v.visit_program(program);
     let three_revision: Option<(String, Option<usize>)> = v
         .three_revision
         .clone()
         .or_else(|| THREE_REVISION.captures(src).map(|c| (c[1].to_string(), c.get(1).map(|m| m.start()))));
-    let consts = v.found;
+    let mut consts = v.found;
     let resolved = v.resolved;
+    if let Some((version, at)) = ua_parser_version(&v.ua_members) {
+        consts.push(("ua-parser-js".into(), version, UA_CONST.into(), at));
+    }
+    if v.next_global.is_none() && NEXT_DATA.is_match(src) {
+        v.next_global = v.next_module.map(|at| (at, None));
+    }
+    let next_at = v.next_global.as_ref().map(|(at, _)| *at);
+    if let Some((version, at)) = v.next_global.and_then(|(_, own)| own.or_else(|| next_version(src))) {
+        consts.push(("next".into(), version, NEXT_CONST.into(), at));
+    }
 
     // Version candidates for fingerprinted libraries: assignments to a learned version name,
     // nearest to the library's anchors.
@@ -1249,15 +1345,16 @@ pub fn find(
         (
             VERSION_ASSIGN
                 .captures_iter(src)
+                .filter(|c| hyphen_release(&c[3]))
                 .map(|c| (c[2].to_string(), c[3].to_string(), c.get(3).map_or(0, |m| m.start()), c.get(1).map(|m| m.as_str().to_string())))
-                .chain(VERSION_GETTER.captures_iter(src).filter_map(|c| {
+                .chain(VERSION_GETTER.captures_iter(src).filter(|c| hyphen_release(&c[3])).filter_map(|c| {
                     let k = c.get(1).or_else(|| c.get(2))?.as_str().to_string();
                     Some((k, c[3].to_string(), c.get(3).map_or(0, |m| m.start()), None))
                 }))
                 // the version literal where it is unique, else the assignment
                 .chain(resolved.iter().map(|(k, ver, at, o)| (k.clone(), ver.clone(), unique_literal(src, ver).unwrap_or(*at), o.clone())))
                 .collect(),
-            SEMVER_LIT.captures_iter(src).map(|c| (c[1].to_string(), c.get(1).map_or(0, |m| m.start()))).collect(),
+            SEMVER_LIT.captures_iter(src).filter(|c| hyphen_release(&c[1])).map(|c| (c[1].to_string(), c.get(1).map_or(0, |m| m.start()))).collect(),
         )
     };
     // Version phrases ("tinymce version 7.1.2") found in the file, per library: (version,
@@ -1477,7 +1574,22 @@ pub fn find(
     for (name, version, label, at) in consts {
         let at = at.or_else(|| unique_literal(src, &version));
         let fallback = format!("ast:{label}");
-        entries.entry(name).or_default().add(Detector::AstConstant, version, at, &fallback, Attribution::Verified, label);
+        let e = entries.entry(name).or_default();
+        if API_CONSTS.contains(&label.as_str()) {
+            e.basis.insert("api-constant");
+            e.applicable.insert(Detector::AstConstant);
+            e.positions.extend(at);
+            e.identity.get_or_insert_with(|| "its own API".into());
+        }
+        e.add(Detector::AstConstant, version, at, &fallback, Attribution::Verified, label);
+    }
+    // Next.js's client entry whose version is not in this file (a chunk of its own holds it)
+    if let Some(at) = next_at {
+        let e = entries.entry("next".into()).or_default();
+        e.basis.insert("api-constant");
+        e.applicable.insert(Detector::AstConstant);
+        e.positions.push(at);
+        e.identity.get_or_insert_with(|| "its own API".into());
     }
     if let (Some((r, at)), Some(e)) = (&three_revision, entries.get_mut("three")) {
         e.add(Detector::RevisionConstant, format!("0.{r}.0"), *at, "revision", Attribution::Verified, "REVISION constant".into());
@@ -2100,7 +2212,10 @@ fn release_db_label(m: &crate::libdb::Match) -> String {
 /// development benchmark's measurement (name precision by identity evidence on the dev and cal
 /// splits, `remediation/scripts/lib_identity_precision.py`): `high` ≥ 95 %, `medium` ≥ 80 %,
 /// `low` below. A level for the kind of evidence, not a probability for this finding.
-fn identity_confidence(basis: &BTreeSet<&'static str>, anchors: usize) -> &'static str {
+///
+/// `corroborated`: a second, independent kind of evidence agrees with the fingerprints (see
+/// [`corroboration`]).
+fn identity_confidence(basis: &BTreeSet<&'static str>, anchors: usize, corroborated: bool) -> &'static str {
     let has = |k: &str| basis.contains(k);
     // the file is a published build of the package, byte for byte
     if has("build-hash") {
@@ -2120,8 +2235,29 @@ fn identity_confidence(basis: &BTreeSet<&'static str>, anchors: usize) -> &'stat
         (true, false, true) => "medium",
         (true, false, false) if has("version-db") => "medium",
         (false, true, _) if anchors >= 10 => "medium",
+        // its own API or registration, by name
+        _ if has("api-constant") => "medium",
+        _ if corroborated => "medium",
         _ => "low",
     }
+}
+
+/// Whether a weakly fingerprinted library has a second kind of evidence for its identity.
+/// Measured on the v03-s run (dev+cal, findings that were `low`): the code around it states a
+/// version npm published for that package, right in 96 of 102; at least 20 release-specific
+/// features match and the best release lacks at most a fifth of them, beside five anchors or
+/// function fingerprints, right in 143 of 158 (beside fewer anchors only 30 of 43: stays low).
+fn corroboration(e: &Entry, obs: &[Observation]) -> bool {
+    let fingerprinted = e.basis.contains("fingerprint") || e.basis.contains("function-fingerprint");
+    let stated = obs.iter().any(|o| {
+        matches!(o.detector, Detector::VersionPhrase | Detector::VersionAssignment | Detector::LearnedPattern)
+            && o.span.is_some()
+            && o.candidates.len() == 1
+            && e.published(&o.candidates[0]) == Some(true)
+    });
+    let fits = (e.anchor_hits >= 5 || e.basis.contains("function-fingerprint"))
+        && e.db_fit.as_ref().is_some_and(|f| f.matched >= 20 && f.best * 5 <= f.matched);
+    fingerprinted && (stated || fits)
 }
 
 /// `JSINTEL_LIB_EVIDENCE_DUMP=<file>` (development): every library decision's full evidence —
@@ -2210,11 +2346,12 @@ fn library(name: String, e: Entry, policy: &Policy) -> Library {
     }
     // A licence banner with no code evidence of the package (no anchors, no function or
     // database fingerprint) says only that the text is there.
-    let code_evidence = e.anchor_hits > 0 || ["fingerprint", "function-fingerprint", "version-db"].iter().any(|b| basis.contains(b));
+    let code_evidence = e.anchor_hits > 0 || ["fingerprint", "function-fingerprint", "version-db", "api-constant"].iter().any(|b| basis.contains(b));
     if basis.contains("licence-banner") && !code_evidence {
         basis.insert("banner-only");
     }
-    let confidence = if basis.contains("banner-only") { "low" } else { identity_confidence(&basis, e.anchor_hits) };
+    let corroborated = corroboration(&e, &obs);
+    let confidence = if basis.contains("banner-only") { "low" } else { identity_confidence(&basis, e.anchor_hits, corroborated) };
     let weak_identity = confidence == "low";
     let mut obs = obs;
     if weak_identity {

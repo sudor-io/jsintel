@@ -57,7 +57,7 @@ fn inputs(t: &Tmp) -> Vec<String> {
     let key = concat!("sk_l", "ive_51Qm7Zt2Xv9Rk4Wp8Yn3Hc6Jd");
     vec![
         "samples".into(),
-        t.file("page.html", "<script>fetch('/api/a')</script><script>var = ;</script><script>location.hash</script>"),
+        t.file("page.html", "<script>fetch('/api/a')</script><script>var = ;</script><script>location.hash</script><a href=\"https://www.example.test/about\">About</a>"),
         t.file("cfg.js", &format!("const stripeSecret = \"{key}\"; const db_password = \"Hw4$Nf8pLq2!Xs\";")),
         t.file("broken.js", "function ( {"),
         t.file("notes.txt", "not analysed"),

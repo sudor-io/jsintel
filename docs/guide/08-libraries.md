@@ -66,4 +66,8 @@ code ties to the library.
 | `possible_advisories` | Advisories that apply if a weaker match or candidate is correct |
 | `includes` | Bundled dependencies |
 
+A few matching strings alone are `low`. They become `medium` when a second kind of evidence agrees: the code states a
+version npm published for that package, or its code fits a recorded release (needs the version database). The text output
+names `low` matches without a version on one line, `[libraries, low confidence: verify]`; the JSON formats list each in full.
+
 Treat `low` identity matches and `possible_advisories` as leads to verify.

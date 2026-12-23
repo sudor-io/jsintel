@@ -1634,13 +1634,8 @@ fn api_like(lower_url: &str) -> bool {
     }) || path.ends_with(".json")
 }
 
-/// Endpoints named by the markup of an HTML document (`source: "html-attribute"`): links, form
-/// actions, `hx-*` requests, `data-*url*` attributes, `srcset`, a meta refresh. Script and style
-/// bodies and comments are not markup. The same filters as for any string apply: static assets,
-/// `mailto:`, `javascript:` and fragments are not endpoints. Without a method, only root-relative
-/// paths (medium) and absolute URLs whose path says API (low) are kept; a form or `hx-*` verb gives
-/// the method. Offsets are the document's own, for `lines`.
-pub fn html_document_endpoints(html: &str, lines: &LineIndex) -> Vec<Endpoint> {
+/// The document with script and style bodies and comments blanked, at the same offsets.
+fn markup_only(html: &str) -> String {
     let mut masked: Vec<u8> = html.as_bytes().to_vec();
     for m in NOT_MARKUP.find_iter(html) {
         for b in &mut masked[m.start()..m.end()] {
@@ -1649,7 +1644,70 @@ pub fn html_document_endpoints(html: &str, lines: &LineIndex) -> Vec<Endpoint> {
             }
         }
     }
-    let masked = String::from_utf8_lossy(&masked).into_owned();
+    String::from_utf8_lossy(&masked).into_owned()
+}
+
+/// Page links of an HTML document: `<a>` and `<area>` targets, frames, and the canonical,
+/// alternate, next and previous pages its head names. The absolute and relative links that
+/// [`html_document_endpoints`] leaves out because they lead to pages are all here; what is already
+/// an endpoint, static files, other schemes (`mailto:`, `javascript:`) and unfilled templates are
+/// not. One per URL, at its first place.
+pub fn html_document_links(html: &str, lines: &LineIndex, endpoints: &[Endpoint]) -> Vec<jsintel_core::PageLink> {
+    let masked = markup_only(html);
+    let mut seen: std::collections::HashSet<String> = endpoints.iter().map(|e| e.url.clone()).collect();
+    let mut out = Vec::new();
+    for tag in HTML_TAG.captures_iter(&masked) {
+        let name = tag[1].to_ascii_lowercase();
+        let slot = match name.as_str() {
+            "a" | "area" | "link" => "href",
+            "iframe" | "frame" => "src",
+            _ => continue,
+        };
+        let attrs = tag.get(2).unwrap();
+        let mut target = None;
+        let mut rel = String::new();
+        for c in DOC_ATTR.captures_iter(attrs.as_str()) {
+            let Some(v) = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)) else { continue };
+            let key = c[1].to_ascii_lowercase();
+            if key == slot && target.is_none() {
+                target = Some((attrs.start() + v.start(), attrs.start() + v.end()));
+            } else if key == "rel" {
+                rel = v.as_str().to_ascii_lowercase();
+            }
+        }
+        if name == "link" && !rel.split_whitespace().any(|r| matches!(r, "canonical" | "alternate" | "next" | "prev" | "amphtml")) {
+            continue;
+        }
+        let Some((start, end)) = target else { continue };
+        let url = decode_attr(&html[start..end]);
+        let url = url.split('#').next().unwrap_or("").trim();
+        let lower = url.to_ascii_lowercase();
+        // a scheme is what precedes the first `:` before any `/`, `?`
+        let scheme = lower.split(['/', '?']).next().and_then(|h| h.split_once(':')).map(|(s, _)| s);
+        if url.is_empty()
+            || !scheme.is_none_or(|s| matches!(s, "http" | "https"))
+            || ["{{", "${", "<%", "[["].iter().any(|t| url.contains(t))
+            || url.contains(char::is_whitespace)
+            || static_asset(&lower)
+            || is_script_ref(url)
+        {
+            continue;
+        }
+        if seen.insert(url.to_string()) {
+            out.push(jsintel_core::PageLink { url: url.to_string(), location: lines.locate(start as u32) });
+        }
+    }
+    out
+}
+
+/// Endpoints named by the markup of an HTML document (`source: "html-attribute"`): links, form
+/// actions, `hx-*` requests, `data-*url*` attributes, `srcset`, a meta refresh. Script and style
+/// bodies and comments are not markup. The same filters as for any string apply: static assets,
+/// `mailto:`, `javascript:` and fragments are not endpoints. Without a method, only root-relative
+/// paths (medium) and absolute URLs whose path says API (low) are kept; a form or `hx-*` verb gives
+/// the method. Offsets are the document's own, for `lines`.
+pub fn html_document_endpoints(html: &str, lines: &LineIndex) -> Vec<Endpoint> {
+    let masked = markup_only(html);
     let mut out: Vec<Endpoint> = Vec::new();
     for tag in HTML_TAG.captures_iter(&masked) {
         let name = tag[1].to_ascii_lowercase();

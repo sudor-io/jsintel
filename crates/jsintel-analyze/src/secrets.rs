@@ -287,7 +287,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // `siteKey`, `RECAPTCHA_SITE_KEY`, `recaptchaKey`, `recaptcha_public_key`: one naming rule.
         rule("recaptcha_secret_key", Sensitive, High, &["secret"], &assign(r"recaptcha[_-]?secret(?:[_-]?key)?|secret[_-]?key", r"6L[0-9A-Za-z_\-]{38}")),
         rule("recaptcha_site_key", Public, High, &["sitekey", "site_key", "site-key", "recaptcha", "render="],
-             r#"(?i)(?:recaptcha[_-]?(?:(?:site|public)[_-]?)?key|site[_-]?key|data-sitekey|render=|grecaptcha\.\w+\(\s*)["'=:\s]*(6L[0-9A-Za-z_\-]{38})"#)
+             r#"(?i)(?:recaptcha[_-]?(?:(?:site|public|enterprise|invisible|checkbox|score|v2|v3)[_-]?){0,4}key|site[_-]?key|data-sitekey|render=|grecaptcha\.\w+\(\s*)["'=:,\s]*(6L[0-9A-Za-z_\-]{38})"#)
             .note("reCAPTCHA site key: public by design"),
         // hCaptcha site keys are UUIDs (hCaptcha documentation); a UUID in a site-key slot.
         rule("hcaptcha_site_key", Public, High, &["sitekey", "site_key", "site-key", "hcaptcha"],
@@ -310,6 +310,16 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule("algolia_search_key", Public, Medium, &["algolia", "search"],
              r#"(?i)(?:algoliasearch\(\s*["'][A-Z0-9]{8,12}["']\s*,\s*|search_?(?:only_?)?api_?key["']?\s*[:=]\s*)["']([a-f0-9]{32})["']"#)
             .note("Algolia search-only key: public by design (an admin key would be critical)"),
+        // An Algolia key under Algolia's own name. The search-only key is meant for browsers, the admin
+        // key never is (Algolia documentation, "API keys"); the value does not tell them apart, so
+        // only a name that says admin or write does.
+        rule("algolia_admin_key", Sensitive, Medium, &["algolia"],
+             &assign(r"algolia[\w.\-]*(?:admin|write)[\w.\-]*key", r"[a-f0-9]{32}"))
+            .source("https://www.algolia.com/doc/guides/security/api-keys/"),
+        rule("algolia_api_key", Unknown, Medium, &["algolia"],
+             &assign(r"algolia[_-]?(?:api[_-]?)?key", r"[a-f0-9]{32}"))
+            .note("Algolia API key: a search-only key is public by design, an admin key would be critical: verify which one it is")
+            .source("https://www.algolia.com/doc/guides/security/api-keys/"),
         // Web Push: the application server (VAPID) public key is an uncompressed P-256 point
         // (65 bytes, base64url, starts with `B`) that every subscribing browser receives.
         rule("vapid_public_key", Public, High, &["vapid", "applicationserverkey", "application_server_key"],
@@ -412,6 +422,28 @@ static PREFILTER: LazyLock<(AhoCorasick, Vec<&'static str>)> = LazyLock::new(|| 
 /// The credential name decides: a secret/password/private/token name is sensitive; a plain
 /// "api key"-style name of no known provider is ambiguous in browser code.
 ///
+/// A slot whose name says it holds something meant for browsers, so the value is an identifier and
+/// not a lead: an OAuth client or application id (RFC 6749 section 2.2: "the client identifier is
+/// not a secret"), a CAPTCHA site key, an analytics write key that ships in the page snippet.
+/// A name that also says `secret`, `private`, `admin` or `server` is never public.
+fn public_slot(name: &str) -> bool {
+    let slot = name.rsplit('.').next().unwrap_or(name);
+    let words = core_words(slot);
+    let has = |w: &str| words.iter().any(|x| x == w);
+    if ["secret", "private", "admin", "server", "master", "password"].iter().any(|w| slot.to_ascii_lowercase().contains(w)) {
+        return false;
+    }
+    let last = words.last().map(String::as_str).unwrap_or("");
+    let prev = words.len().checked_sub(2).map(|i| words[i].as_str()).unwrap_or("");
+    let id = (last == "id" && matches!(prev, "client" | "app" | "application")) || matches!(last, "clientid" | "appid" | "applicationid");
+    let key = last == "key" || last.ends_with("key");
+    let captcha = ["recaptcha", "hcaptcha", "turnstile"].iter().any(|w| has(w)) || matches!((prev, last), ("site", "key")) || last == "sitekey";
+    let analytics = (has("segment") && has("write")) || has("boomr");
+    id || (key && (captcha || analytics))
+}
+
+const PUBLIC_SLOT_NOTE: &str = "the name says a public identifier (client or application id, site key, analytics write key): meant to be visible in browsers";
+
 /// A value shaped like a UUID or a bare hash is common for non-secrets (request IDs, cache
 /// keys, content hashes), so it is kept only when the name ties it to a specific provider
 /// (`herokuApiKey`, `mapsDeveloperKey`, `Ocp-Apim-Subscription-Key`) — the provider-proximity
@@ -438,10 +470,17 @@ fn class_from_name(caps: &regex::Captures) -> Option<SecretClass> {
             || (last == "key" && matches!(prev, "api" | "secret" | "private" | "signing" | "encryption" | "master" | "admin" | "access"))
             || matches!(last, "apikey" | "authtoken" | "accesstoken" | "secretkey" | "privatekey");
         // (the slot's own name: in `row.token` the object is no provider)
+        // an analytics visit or visitor token is an id made for one browser, not an API credential
+        if !strong && last == "token" && matches!(prev, "visit" | "visitor") {
+            return None;
+        }
         if strong || names_a_provider(name.rsplit('.').next().unwrap_or(name)) {
-            return Some(Unknown);
+            return Some(if public_slot(name) { Public } else { Unknown });
         }
         return None;
+    }
+    if public_slot(name) {
+        return Some(Public);
     }
     let lower = name.to_ascii_lowercase();
     let strong = ["secret", "password", "passwd", "private", "master", "signing", "encryption", "admin", "service"];
@@ -506,7 +545,7 @@ const KEY_NOT: &[&str] = &[
     "msg", "query", "route", "router", "component", "element", "shadow", "root", "event", "react", "list", "map",
     "state", "local", "unique", "id", "index", "row", "column", "col", "field", "form", "menu", "nav", "tab", "page",
     "item", "node", "label", "title", "lang", "locale", "theme", "style", "class", "css", "icon", "image", "file",
-    "path", "url", "link", "hash", "sha", "md5", "etag", "integrity", "checksum", "digest", "fingerprint", "nonce",
+    "path", "url", "link", "object", "hash", "sha", "md5", "etag", "integrity", "checksum", "digest", "fingerprint", "nonce",
     "csrf", "xsrf", "version", "build", "commit", "release", "license", "licence", "group", "type", "name", "prop",
     "props", "attr", "data", "meta", "symbol", "prefix", "suffix", "lookup", "dict", "enum", "mode", "option",
 ];
@@ -530,7 +569,7 @@ fn firebase_app_id(v: &str) -> bool {
 /// credentials (measured: 11 of 60 new generic findings on the real-world corpus were such values).
 const PER_VISIT_WORDS: &[&str] = &[
     "form", "post", "feedback", "tracking", "click", "continuation", "cursor", "page", "authenticity", "verification",
-    "antiforgery", "requestverification", "nonce", "csrf", "xsrf", "captcha", "challenge", "state", "visit", "view",
+    "antiforgery", "requestverification", "nonce", "csrf", "xsrf", "captcha", "challenge", "state", "visit", "visitor", "view",
 ];
 const PER_VISIT_NAMES: &[&str] = &[
     "formkey", "postkey", "form_key", "sesskey", "formhash", "formtoken", "pagetoken", "nextpagetoken", "feedbacktoken",
@@ -584,7 +623,7 @@ fn generic_key_class(caps: &regex::Captures) -> Option<SecretClass> {
     if (is_uuid(value) || uuid_tail || is_bare_hash(value)) && !(id_name || names_a_provider(slot)) {
         return None;
     }
-    Some(Unknown)
+    Some(if public_slot(name) { Public } else { Unknown })
 }
 
 /// Words that make a password-named slot something else: a form label, a rule, a UI state.
@@ -1112,6 +1151,26 @@ pub fn find_all(src: &str, lines: &LineIndex, show: bool, candidates: &[Candidat
     out
 }
 
+/// `\"name\":\"value\"`: a string property of JSON held inside another string (a page's state
+/// serialised twice, `__NEXT_DATA__` fields, streamed React payloads), at any escaping depth.
+static ESCAPED_PROPERTY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\\+"([A-Za-z_$][\w$.\-]{1,80})\\+"[ \t]*:[ \t]*\\+"([^"\\\s]{8,512})\\+""#).unwrap()
+});
+
+/// Named values of JSON held inside strings, for the same rules as any other named value: the
+/// text rules expect a quote next to the name, and a data block is not in the syntax tree.
+pub fn escaped_properties(src: &str) -> Vec<Candidate> {
+    if !src.contains("\\\":") {
+        return Vec::new();
+    }
+    ESCAPED_PROPERTY
+        .captures_iter(src)
+        // `key`, `_key`: the id of a content block or list item
+        .filter(|c| crate::secret_values::TELLING_NAME.is_match(&c[1]) && !c[1].trim_matches(['_', '$']).eq_ignore_ascii_case("key"))
+        .filter_map(|c| Some(Candidate { name: c[1].to_string(), value: c[2].to_string(), at: c.get(2)?.start() as u32 }))
+        .collect()
+}
+
 /// One place a value was found: hit, reported offset, name, example context, layer (0 raw
 /// text, 1 syntax tree).
 type Occurrence = (Hit, u32, String, bool, u8);
@@ -1245,6 +1304,7 @@ fn scan(src: &str) -> Vec<Hit> {
                 let (class, note) = match (rule.kind, rule.classify) {
                     ("jwt", _) => jwt_info(value),
                     (_, Some(f)) => match f(&caps) {
+                        Some(Public) => (Public, Some(PUBLIC_SLOT_NOTE.to_string())),
                         Some(c) => (c, rule.note.map(str::to_string)),
                         None => continue,
                     },

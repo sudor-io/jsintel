@@ -106,7 +106,7 @@ totals line.
 | `-f` | Content |
 |---|---|
 | `jsonl` | One `"type": "report"` record per input (the 0.1 report fields, plus `schema` and `type`), then one `"type": "summary"` record (inputs by status, files skipped by extension, partly analysed map sources, finding counts, run-level notes such as a failed OSV lookup) |
-| `json` | One document: `tool`, `inputs` (status, diagnostics), `findings` (endpoints, routes, secrets, libraries, scripts, GraphQL, DOM flows, hosts, source maps; each item names its `file`), `summary` |
+| `json` | One document: `tool`, `inputs` (status, diagnostics), `findings` (endpoints, routes, secrets, libraries, scripts, page links, GraphQL, DOM flows, hosts, source maps; each item names its `file`), `summary` |
 | `sarif` | SARIF 2.1.0 results for problems only: sensitive secrets, confirmed advisories, DOM XSS hints (as notes). Endpoints, routes and libraries are inventory and stay in JSON. Columns are byte offsets within the line (equal to characters for ASCII code) |
 
 Adding fields keeps `jsintel-report/1`; removing or changing one moves to `jsintel-report/2`.
@@ -347,8 +347,8 @@ the accompanying paper. No comparison with commercial tools was made.
   identity.
 - Some indexed libraries are missed in some builds: a chunk holding only part of a library (quill),
   a build whose strings differ from the indexed ones (highlight.js), or fewer whole-literal
-  anchors than the threshold (dompurify). yui, ember-source and some Next.js builds are not
-  covered.
+  anchors than the threshold (dompurify). yui is not covered. Next.js is recognised by its client
+  entry (`window.next`); its other chunks do not name it.
 - Learned version names are matched in their exact case; a library whose name changed case
   between releases and whose fingerprint data learned only one form (axios `version` →
   `VERSION`) gets that version from other evidence only.
@@ -362,8 +362,8 @@ the accompanying paper. No comparison with commercial tools was made.
 - A `{path: "/x"}` object counts as a client route only inside a router table (router keys such
   as `component`, a `routes`-named variable or property, a router call, or a list of path
   objects); elsewhere the path is a low-confidence endpoint.
-- URLs in HTML attributes (`href`, `src`, `action`) are not reported as endpoints (scripts
-  are; keys in attributes are reported as secrets).
+- In HTML markup only root-relative links, form actions, `hx-*` requests and absolute URLs whose path
+  says API are endpoints. Links to pages are listed apart, in `links`.
 - Inputs above `--max-file-size` (at most 128 MiB) and nesting above 100 000 are skipped.
 
 In v0.1.0-alpha (fixed in v0.2.0): `--lib-db` could replace a version stated in the file;

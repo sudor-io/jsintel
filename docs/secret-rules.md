@@ -86,6 +86,8 @@ Source: the provider documentation a format was written from (formats added from
 | `msal_client_id` | public | Microsoft Entra (MSAL) application client ID: a public identifier |  |
 | `google_oauth_client_id` | public | Google OAuth client ID: public by design |  |
 | `algolia_search_key` | public | Algolia search-only key: public by design (an admin key would be critical) |  |
+| `algolia_admin_key` | sensitive |  | <https://www.algolia.com/doc/guides/security/api-keys/> |
+| `algolia_api_key` | unknown | Algolia API key: a search-only key is public by design, an admin key would be critical: verify which one it is | <https://www.algolia.com/doc/guides/security/api-keys/> |
 | `vapid_public_key` | public | VAPID public key (Web Push application server key): public by design |  |
 | `posthog_project_key` | public | PostHog project key: public by design |  |
 | `supabase_publishable_key` | public | Supabase publishable key: public by design (with Row Level Security) |  |

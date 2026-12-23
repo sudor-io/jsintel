@@ -7,7 +7,10 @@ Upgrading from 0.2.0:
   key-like name, unknown class, low confidence). It also covers `…token`/`…secret` names the credential-name rule
   does not take and client/application ids. Consumers that match the old name should match both.
 - **Text output:** an unknown, low-confidence secret is labelled `[unknown, low confidence: verify]`. It is still
-  shown; JSON/JSONL are unchanged.
+  shown; JSON/JSONL are unchanged. Low-confidence libraries without a version or advisory are named on one line.
+- **New report field `links`:** the page links of an HTML document (see Endpoints).
+- **Secret class:** client and application ids, CAPTCHA site keys and analytics write keys are `public`, no longer
+  `unknown`.
 - **Version database v5** (`versions-v5.vdb`): adds whole-file build hashes (33 319 releases) under a reserved index
   entry, and an `ember-source` shard. 0.2 engines read it and ignore the hashes.
 
@@ -31,6 +34,11 @@ Libraries:
   no longer renamed to a less used one that pins it (`lexical` to `@lexical/yjs`, `ag-grid-community` to
   `ag-grid-enterprise`), and a republished copy (`jquery-slim`) is not a library of its own. Each package's relations are
   read only when it is found.
+- Next.js is recognised by its client entry (`window.next`), with its version. react-dom's version is read from what it
+  registers with the developer tools, and ua-parser-js's from its static API in minified builds.
+- Pre-release versions with hyphens are read (`19.3.0-canary-<hash>-<date>`).
+- A weak fingerprint match is `medium` when a second kind of evidence agrees: a published version stated in the code
+  (right in 96 of 102 on dev+cal), or a good fit to a recorded release (143 of 158).
 - A library keeps its own version constant inside the code of a package that bundles it.
 - When the code states one version and its features fit that release, a banner that says another no longer wins; when the
   code fits other releases and states nothing, the result is a conflict instead of the banner's version.
@@ -50,7 +58,10 @@ Secrets:
 - Class fields compiled to a helper call (`_defineProperty(this, "clientId", "…")`) name their value; the token an SDK is
   started with (`sdk.init({token: "<uuid>"})`) is a lead; an id under `row.token` is not (the object is no provider).
 - A 5–7 character password beside a user name may repeat a character. RSA public keys are reported as public.
-- `generic_api_key` leaves per-visit values alone (form/post keys, anti-forgery and verification tokens, paging and
+- Values in JSON held inside a string (`\"apiKey\":\"…\"`) are read like any other named value, also in data blocks.
+- Algolia keys under Algolia's name: `algolia_admin_key`, and `algolia_api_key` when the name does not say which it is.
+- reCAPTCHA Enterprise, v2 and v3 key names, and site keys set with `setAttribute`, are site keys.
+- `generic_api_key` leaves per-visit values alone (visit and visitor tokens, form/post keys, anti-forgery and verification tokens, paging and
   feedback tokens).
 
 Endpoints:
@@ -60,6 +71,9 @@ Endpoints:
   `mailto:`, `javascript:` and fragments are left out (asset extensions are checked without the query string). Without
   a method, only root-relative paths (medium) and absolute URLs whose path says API (`/api/`, `/graphql`, `/v2/`, …;
   low) are kept: on the real-world corpus, relative strings and links to other sites were not endpoints.
+- Page links of an HTML document (`<a>`, `<area>`, frames, canonical/alternate pages) that are not endpoints are listed
+  in `links`. The text output gives their number and main hosts.
+- An HTML page with thousands of markup comments (Svelte) no longer takes seconds: a 227 KB page went from 14 s to 0.2 s.
 
 ## 0.2.0 — release candidate (not yet tagged)
 

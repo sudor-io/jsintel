@@ -46,7 +46,7 @@ static HEX32: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{32}$").u
 static ANY_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|AC[0-9a-f]{32}").unwrap());
 /// A name that says something a rule can use (credential words, providers, connection strings).
 /// A plain literal under any other name adds nothing to what the raw text already shows.
-static TELLING_NAME: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static TELLING_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)key|token|secret|client_?id|app(?:lication)?_?id|pass|pwd|auth|cred|bearer|webhook|dsn|sid|private|signing|session|salt|cert|conn|database|smtp|mongo|redis|postgres|mysql|twilio|stripe|aws|datadog|discord|telegram|slack|github|gitlab|sendgrid|mailgun|openai|anthropic|supabase|firebase|google|azure|algolia|sentry|mapbox|shopify|npm|heroku|dd_api|dd_app").unwrap()
 });
 

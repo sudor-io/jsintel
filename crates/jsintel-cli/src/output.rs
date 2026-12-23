@@ -138,7 +138,7 @@ pub fn summary_record(s: &Summary) -> Value {
 /// The `--format json` document.
 pub fn json_document(reports: &[Report], s: &Summary) -> Value {
     let mut inputs = Vec::new();
-    let keys = ["endpoints", "secrets", "routes", "libraries", "scripts", "graphql", "dom_flows", "hosts", "sourcemaps"];
+    let keys = ["endpoints", "secrets", "routes", "libraries", "scripts", "links", "graphql", "dom_flows", "hosts", "sourcemaps"];
     let mut findings: Map<String, Value> = keys.iter().map(|k| (k.to_string(), Value::Array(vec![]))).collect();
     for r in reports {
         let m = object(serde_json::to_value(r).unwrap_or(Value::Null));

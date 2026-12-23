@@ -692,6 +692,9 @@ fn run_text(
     // A bare path string that is one of this file's client-side routes is a page
     // link (`routerLink: "/about"`), not a server endpoint.
     drop_client_routes(&mut report.endpoints, &structure.out.routes);
+    if let Some(html) = html_doc {
+        report.links = calls::html_document_links(html, &lines, &report.endpoints);
+    }
     report.scripts = merge_scripts(visitor.scripts.into_iter().chain(structure.out.scripts).chain(html_refs));
     let mut routes = structure.out.routes;
     routes.extend(nav_routes);
@@ -701,7 +704,8 @@ fn run_text(
     if full {
         // Raw text plus the syntax tree's decoded, context-named values; credentials inside
         // documentation comments are reported as examples.
-        let candidates = secret_values::candidates(program, &bindings, src, &lines);
+        let mut candidates = secret_values::candidates(program, &bindings, src, &lines);
+        candidates.extend(secrets::escaped_properties(raw_document));
         prof.mark("secret-values");
         if std::env::var_os("JSINTEL_PROFILE").is_some() {
             let bytes: usize = candidates.iter().map(|c| c.name.len() + c.value.len() + 6).sum();
@@ -933,10 +937,16 @@ fn html_inline_scripts(src: &str) -> InlineScripts {
     let mut res = InlineScripts::default();
     let lines = LineIndex::new(src);
     let mut at = 0;
+    // The next script stays the next one while comments before it are skipped: searching again
+    // after every comment read a page with thousands of them (Svelte) thousands of times.
+    let mut next_script: Option<regex::Captures> = None;
     while at < src.len() {
         // Markup comments outside scripts hide whatever they contain, `<script>` tags included.
         let next_comment = src[at..].find("<!--").map(|i| at + i);
-        let Some(c) = SCRIPT.captures_at(src, at) else { break };
+        if next_script.as_ref().is_none_or(|c| c.get(0).unwrap().start() < at) {
+            next_script = SCRIPT.captures_at(src, at);
+        }
+        let Some(c) = &next_script else { break };
         let whole = c.get(0).unwrap();
         if let Some(cs) = next_comment.filter(|&cs| cs < whole.start()) {
             at = src[cs + 4..].find("-->").map(|i| cs + 4 + i + 3).unwrap_or(src.len());

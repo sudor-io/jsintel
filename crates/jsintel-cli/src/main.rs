@@ -585,6 +585,36 @@ fn write_library(w: &mut impl Write, l: &Library) -> io::Result<()> {
     Ok(())
 }
 
+/// Page links are navigation, often hundreds per page: how many, and the hosts most of them lead
+/// to. The machine formats list every one.
+fn page_links_line(links: &[jsintel_core::PageLink]) -> String {
+    let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+    for l in links {
+        let host = l.url.split_once("//").filter(|(s, _)| s.is_empty() || s.ends_with(':')).map_or("this site", |(_, r)| {
+            r.split(['/', '?']).next().unwrap_or(r)
+        });
+        *by.entry(host).or_default() += 1;
+    }
+    let mut hosts: Vec<(&str, usize)> = by.into_iter().collect();
+    hosts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let more = hosts.len().saturating_sub(5);
+    let mut parts: Vec<String> = hosts.iter().take(5).map(|(h, n)| format!("{h} {n}")).collect();
+    if more > 0 {
+        parts.push(format!("{more} more host(s)"));
+    }
+    format!("{} ({}); listed in the JSON formats", links.len(), parts.join(", "))
+}
+
+/// A library known only by weak evidence, with no version and no advisory: a lead to verify.
+/// Many of them say little one by one, so the text output names them on one line.
+fn is_library_lead(l: &Library) -> bool {
+    l.identity_confidence.as_deref() == Some("low")
+        && !l.version_is_exact()
+        && l.advisories.is_empty()
+        && l.possible_advisories.is_empty()
+        && l.includes.is_empty()
+}
+
 /// Packages a library includes (its bundled dependencies), indented under it.
 fn write_included(w: &mut impl Write, l: &Library, depth: usize) -> io::Result<()> {
     for i in &l.includes {
@@ -666,9 +696,13 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
     for f in &r.dom_flows {
         write_flow(w, f, &format!(" @{}:{}", f.location.line, f.location.column))?;
     }
-    for l in &r.libraries {
+    for l in r.libraries.iter().filter(|l| !is_library_lead(l)) {
         write_library(w, l)?;
         write_included(w, l, 1)?;
+    }
+    let leads: Vec<&str> = r.libraries.iter().filter(|l| is_library_lead(l)).map(|l| l.name.as_str()).collect();
+    if !leads.is_empty() {
+        writeln!(w, "  {} {}", paint(style::LIBRARY, "[libraries, low confidence: verify]"), leads.join(", "))?;
     }
     if !r.scripts.is_empty() {
         let mut by: BTreeMap<String, usize> = BTreeMap::new();
@@ -677,6 +711,9 @@ fn print_text(r: &Report, w: &mut impl Write) -> io::Result<()> {
         }
         let parts: Vec<String> = by.into_iter().map(|(k, n)| format!("{n} {k}")).collect();
         writeln!(w, "  {} {}", paint(style::DIM, "[scripts]"), parts.join(", "))?;
+    }
+    if !r.links.is_empty() {
+        writeln!(w, "  {} {}", paint(style::DIM, "[page links]"), page_links_line(&r.links))?;
     }
     if let Some(pp) = &r.public_path {
         writeln!(w, "  {} {pp}", paint(style::DIM, "[public-path]"))?;

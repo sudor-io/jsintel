@@ -170,6 +170,22 @@
    },
    "additionalProperties": false
   },
+  "page_link": {
+   "type": "object",
+   "required": [
+    "url",
+    "location"
+   ],
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "location": {
+     "$ref": "#/$defs/location"
+    }
+   },
+   "additionalProperties": false
+  },
   "graphql": {
    "type": "object",
    "required": [
@@ -508,6 +524,12 @@
       "$ref": "#/$defs/script"
      }
     },
+    "links": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/page_link"
+     }
+    },
     "routes": {
      "type": "array",
      "items": {
@@ -761,6 +783,7 @@
       "routes",
       "libraries",
       "scripts",
+      "links",
       "graphql",
       "dom_flows",
       "hosts",
@@ -818,6 +841,20 @@
          },
          {
           "$ref": "#/$defs/script_open"
+         }
+        ],
+        "unevaluatedProperties": false
+       }
+      },
+      "links": {
+       "type": "array",
+       "items": {
+        "allOf": [
+         {
+          "$ref": "#/$defs/with_file"
+         },
+         {
+          "$ref": "#/$defs/page_link_open"
          }
         ],
         "unevaluatedProperties": false
@@ -1167,6 +1204,21 @@
       "string_ref",
       "html_tag"
      ]
+    }
+   }
+  },
+  "page_link_open": {
+   "type": "object",
+   "required": [
+    "url",
+    "location"
+   ],
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "location": {
+     "$ref": "#/$defs/location"
     }
    }
   },
