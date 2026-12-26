@@ -6,6 +6,7 @@ mod bindings;
 mod bigram;
 mod calls;
 mod config;
+mod datalinks;
 pub mod deobf;
 mod randomness;
 mod dom;
@@ -25,10 +26,10 @@ pub use secrets::rule_table as secret_rule_table;
 mod structure;
 mod tpl;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
-use jsintel_core::{AnalysisStatus, Diagnostic, Endpoint, InputInfo, Location, Report, ScriptRef, ScriptSource};
+use jsintel_core::{AnalysisStatus, Diagnostic, Endpoint, InputInfo, LinkSource, Location, PageLink, Report, ScriptRef, ScriptSource};
 use oxc_allocator::Allocator;
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
@@ -669,9 +670,22 @@ fn run_text(
         i += 1;
         !drop.contains(&(i - 1))
     });
+    // Links by where they are: markup first, then data.
+    let mut links = Vec::new();
+    let mut data = Vec::new();
     if let Some(html) = html_doc {
         endpoints.extend(calls::html_document_endpoints(html, &lines));
+        let markup = calls::markup_only(html);
+        links = calls::html_document_links(html, &markup, &lines);
+        data = datalinks::html_data(html, &markup);
     }
+    if full {
+        let mut v = datalinks::DataVisitor::default();
+        v.visit_program(program);
+        links.extend(v.templates().map(|(url, at)| PageLink { url: url.clone(), source: LinkSource::Template, location: lines.locate(*at) }));
+        data.append(&mut v.links);
+    }
+    links.extend(data.into_iter().map(|(url, at)| PageLink { url, source: LinkSource::Data, location: lines.locate(at) }));
     prof.mark("exports+merge-prep");
     let mut structure = structure::StructureVisitor::new(src);
     structure.visit_program(program);
@@ -692,14 +706,14 @@ fn run_text(
     // A bare path string that is one of this file's client-side routes is a page
     // link (`routerLink: "/about"`), not a server endpoint.
     drop_client_routes(&mut report.endpoints, &structure.out.routes);
-    if let Some(html) = html_doc {
-        report.links = calls::html_document_links(html, &lines, &report.endpoints);
-    }
     report.scripts = merge_scripts(visitor.scripts.into_iter().chain(structure.out.scripts).chain(html_refs));
     let mut routes = structure.out.routes;
     routes.extend(nav_routes);
     report.routes = routes.into_iter().collect();
     report.public_path = structure.out.public_path;
+    let mut known: HashSet<String> = report.endpoints.iter().map(|e| e.url.clone()).chain(report.routes.iter().cloned()).chain(report.scripts.iter().map(|s| s.url.clone())).collect();
+    links.retain(|l| known.insert(l.url.clone()));
+    report.links = links;
     prof.mark("endpoints-merge");
     if full {
         // Raw text plus the syntax tree's decoded, context-named values; credentials inside

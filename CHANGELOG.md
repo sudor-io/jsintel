@@ -11,7 +11,8 @@ Upgrading from 0.2.0:
   does not take and client/application ids. Consumers that match the old name should match both.
 - **Text output:** an unknown, low-confidence secret is labelled `[unknown, low confidence: verify]`. It is still
   shown; JSON/JSONL are unchanged. Low-confidence libraries without a version or advisory are named on one line.
-- **New report field `links`:** the page links of an HTML document (see Endpoints).
+- **New report field `links`:** addresses a page or script names without calling them; `source` says where each was found
+  (see Endpoints).
 - **Secret class:** client and application ids, CAPTCHA site keys and analytics write keys are `public`, no longer
   `unknown`.
 - **Version database v5** (`versions-v5.vdb`): adds whole-file build hashes (33 319 releases) under a reserved index
@@ -76,6 +77,14 @@ Endpoints:
   low) are kept: on the real-world corpus, relative strings and links to other sites were not endpoints.
 - Page links of an HTML document (`<a>`, `<area>`, frames, canonical/alternate pages) that are not endpoints are listed
   in `links`. The text output gives their number and main hosts.
+- `links` also has the addresses a page or script holds as data (`source: "data"`): JSON blocks (`application/json`,
+  `ld+json`, speculation rules) and JSON attributes of a page, and JSON inside JavaScript strings (`JSON.parse("…")`,
+  streamed page data), JSON within JSON included. Vocabulary names, static and source files, encoded data and patterns
+  are left out. Data is not code: none of these addresses becomes an endpoint.
+- `links` also has the hosts a page connects to early (`preconnect`, `dns-prefetch`; `source: "resource-hint"`), addresses
+  in link-named `data-*` attributes of any tag, and the templates an AngularJS application loads (`source: "template"`).
+- An absolute address chosen by environment (`{sandbox: "https://…", production: "https://…"}[env] + "/x"`) is no longer
+  dropped when the call that uses it is reported without it.
 - An HTML page with thousands of markup comments (Svelte) no longer takes seconds: a 227 KB page went from 14 s to 0.2 s.
 
 ## 0.2.0 — release candidate (not yet tagged)

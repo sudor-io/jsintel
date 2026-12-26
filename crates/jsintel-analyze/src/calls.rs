@@ -8,11 +8,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jsintel_core::{Confidence, Endpoint, EndpointKind, ScriptRef, ScriptSource};
+use jsintel_core::{Confidence, Endpoint, EndpointKind, LinkSource, PageLink, ScriptRef, ScriptSource};
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget, BinaryExpression,
     BindingPatternKind,
-    BinaryOperator, CallExpression, Class, ClassElement, Expression, FormalParameters, Function,
+    BinaryOperator, CallExpression, Class, ClassElement, ComputedMemberExpression, Expression, FormalParameters, Function,
     ImportExpression, MethodDefinitionKind, NewExpression, ObjectPropertyKind, StringLiteral,
     TemplateLiteral, VariableDeclarator,
 };
@@ -140,8 +140,27 @@ impl Parts {
     /// Sweep hits that are the value (or part of the value) of a constant a reported call
     /// used: `const base = "/api/reports"` once `fetch(base + "/" + id)` is reported, both
     /// branches of `useBeta ? "/api/beta" : "/v1"` once the chosen one is.
+    ///
+    /// Absolute addresses stay when no reported URL has any of the declaration's: the call was
+    /// reported without knowing which one it uses (`{test: "https://a…", live: "https://b…"}[env]
+    /// + "/keys"` is `{param}/keys`).
     pub fn consumed_sweeps(&self) -> impl Iterator<Item = usize> + '_ {
-        self.swept.iter().filter(|(_, decl)| self.consumed.iter().any(|k| key_within(k, decl))).map(|(i, _)| *i)
+        let mut absolute: HashMap<&str, bool> = HashMap::new();
+        for (i, decl) in &self.swept {
+            let Some(e) = self.out.get(*i).filter(|e| is_absolute(&e.url)) else { continue };
+            let known = absolute.entry(decl.as_str()).or_default();
+            if !*known {
+                let address = e.url.trim_end_matches('/');
+                *known = self.out.iter().any(|o| o.source != "string" && o.url.starts_with(address));
+            }
+        }
+        self.swept
+            .iter()
+            .filter(move |(i, decl)| {
+                self.consumed.iter().any(|k| key_within(k, decl))
+                    && !(absolute.get(decl.as_str()) == Some(&false) && self.out.get(*i).is_some_and(|e| is_absolute(&e.url)))
+            })
+            .map(|(i, _)| *i)
     }
 }
 
@@ -1490,6 +1509,19 @@ impl<'a> Visit<'a> for CallVisitor<'_, '_> {
         self.suppress -= 1;
     }
 
+    fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
+        // `{test: "https://a…", live: "https://b…"}[env] + "/keys"`: the expression around it knows
+        // the value only as unknown, so the choices are swept on their own.
+        if self.suppress > 0 && matches!(unwrap(&it.object), Expression::ObjectExpression(_)) {
+            let outer = std::mem::take(&mut self.suppress);
+            self.visit_expression(&it.object);
+            self.suppress = outer;
+            self.visit_expression(&it.expression);
+            return;
+        }
+        walk::walk_computed_member_expression(self, it);
+    }
+
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         // import("./Admin-3f2a.js"): only fully constant targets can be fetched.
         if let Some(url) = self.b.resolve(&it.source).and_then(|t| t.as_literal()) {
@@ -1566,7 +1598,7 @@ static REFRESH_URL: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)^\s*\d*\s*[;,]?\s*url\s*=\s*['"]?([^'"\s]+)"#).unwrap());
 
 /// Standard HTML character references and an encoded slash, as a browser reads an attribute.
-fn decode_attr(v: &str) -> String {
+pub(crate) fn decode_attr(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
     let mut rest = v;
     while let Some(i) = rest.find('&') {
@@ -1608,7 +1640,7 @@ fn decode_attr(v: &str) -> String {
 
 /// A static file by its extension (query and fragment removed): images, fonts, styles, scripts,
 /// media, documents and archives are fetched, not called.
-fn static_asset(lower_url: &str) -> bool {
+pub(crate) fn static_asset(lower_url: &str) -> bool {
     let path = lower_url.split(['?', '#']).next().unwrap_or("");
     let last = path.rsplit('/').next().unwrap_or("");
     let Some((_, ext)) = last.rsplit_once('.') else { return false };
@@ -1635,7 +1667,7 @@ fn api_like(lower_url: &str) -> bool {
 }
 
 /// The document with script and style bodies and comments blanked, at the same offsets.
-fn markup_only(html: &str) -> String {
+pub(crate) fn markup_only(html: &str) -> String {
     let mut masked: Vec<u8> = html.as_bytes().to_vec();
     for m in NOT_MARKUP.find_iter(html) {
         for b in &mut masked[m.start()..m.end()] {
@@ -1647,24 +1679,24 @@ fn markup_only(html: &str) -> String {
     String::from_utf8_lossy(&masked).into_owned()
 }
 
-/// Page links of an HTML document: `<a>` and `<area>` targets, frames, and the canonical,
-/// alternate, next and previous pages its head names. The absolute and relative links that
+/// Page links of an HTML document: `<a>` and `<area>` targets, frames, the canonical, alternate,
+/// next and previous pages its head names, `data-*` attributes named for a link, and the hosts it
+/// connects to early (`preconnect`, `dns-prefetch`). The absolute and relative links that
 /// [`html_document_endpoints`] leaves out because they lead to pages are all here; what is already
 /// an endpoint, static files, other schemes (`mailto:`, `javascript:`) and unfilled templates are
-/// not. One per URL, at its first place.
-pub fn html_document_links(html: &str, lines: &LineIndex, endpoints: &[Endpoint]) -> Vec<jsintel_core::PageLink> {
-    let masked = markup_only(html);
-    let mut seen: std::collections::HashSet<String> = endpoints.iter().map(|e| e.url.clone()).collect();
+/// not.
+pub fn html_document_links(html: &str, masked: &str, lines: &LineIndex) -> Vec<PageLink> {
     let mut out = Vec::new();
-    for tag in HTML_TAG.captures_iter(&masked) {
+    for tag in HTML_TAG.captures_iter(masked) {
         let name = tag[1].to_ascii_lowercase();
         let slot = match name.as_str() {
             "a" | "area" | "link" => "href",
             "iframe" | "frame" => "src",
-            _ => continue,
+            _ => "",
         };
         let attrs = tag.get(2).unwrap();
         let mut target = None;
+        let mut named = Vec::new();
         let mut rel = String::new();
         for c in DOC_ATTR.captures_iter(attrs.as_str()) {
             let Some(v) = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)) else { continue };
@@ -1673,28 +1705,39 @@ pub fn html_document_links(html: &str, lines: &LineIndex, endpoints: &[Endpoint]
                 target = Some((attrs.start() + v.start(), attrs.start() + v.end()));
             } else if key == "rel" {
                 rel = v.as_str().to_ascii_lowercase();
+            } else if key.starts_with("data-") && ["href", "url", "link"].iter().any(|w| key.contains(w)) {
+                named.push((attrs.start() + v.start(), attrs.start() + v.end()));
             }
         }
-        if name == "link" && !rel.split_whitespace().any(|r| matches!(r, "canonical" | "alternate" | "next" | "prev" | "amphtml")) {
-            continue;
+        let mut source = LinkSource::Markup;
+        if name == "link" {
+            if rel.split_whitespace().any(|r| matches!(r, "preconnect" | "dns-prefetch")) {
+                source = LinkSource::ResourceHint;
+            } else if !rel.split_whitespace().any(|r| matches!(r, "canonical" | "alternate" | "next" | "prev" | "amphtml")) {
+                target = None;
+            }
         }
-        let Some((start, end)) = target else { continue };
-        let url = decode_attr(&html[start..end]);
-        let url = url.split('#').next().unwrap_or("").trim();
-        let lower = url.to_ascii_lowercase();
-        // a scheme is what precedes the first `:` before any `/`, `?`
-        let scheme = lower.split(['/', '?']).next().and_then(|h| h.split_once(':')).map(|(s, _)| s);
-        if url.is_empty()
-            || !scheme.is_none_or(|s| matches!(s, "http" | "https"))
-            || ["{{", "${", "<%", "[["].iter().any(|t| url.contains(t))
-            || url.contains(char::is_whitespace)
-            || static_asset(&lower)
-            || is_script_ref(url)
-        {
-            continue;
-        }
-        if seen.insert(url.to_string()) {
-            out.push(jsintel_core::PageLink { url: url.to_string(), location: lines.locate(start as u32) });
+        // only an address says that a `data-*` value is a link
+        named.retain(|&(s, e)| {
+            let v = html[s..e].trim_start();
+            (is_absolute(v) || v.starts_with("//")) && crate::filter::host_of(v).is_some() && !v.contains(',')
+        });
+        for (start, end) in target.into_iter().chain(named) {
+            let url = decode_attr(&html[start..end]);
+            let url = url.split('#').next().unwrap_or("").trim();
+            let lower = url.to_ascii_lowercase();
+            // a scheme is what precedes the first `:` before any `/`, `?`
+            let scheme = lower.split(['/', '?']).next().and_then(|h| h.split_once(':')).map(|(s, _)| s);
+            if url.is_empty()
+                || !scheme.is_none_or(|s| matches!(s, "http" | "https"))
+                || ["{{", "${", "<%", "[["].iter().any(|t| url.contains(t))
+                || url.contains(char::is_whitespace)
+                || static_asset(&lower)
+                || is_script_ref(url)
+            {
+                continue;
+            }
+            out.push(PageLink { url: url.to_string(), source, location: lines.locate(start as u32) });
         }
     }
     out

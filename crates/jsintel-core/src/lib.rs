@@ -119,12 +119,27 @@ pub struct ScriptRef {
     pub source: ScriptSource,
 }
 
-/// A link to a page in an HTML document's markup: where a visitor can go, not what the page's code
-/// calls. Kept apart from `Endpoint`.
+/// Where a link was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkSource {
+    /// An HTML tag: `<a href>`, a frame, a canonical or alternate page, a `data-href` attribute.
+    Markup,
+    /// A host the page connects to early: `<link rel="preconnect">`, `dns-prefetch`.
+    ResourceHint,
+    /// A value in a page's JSON data, or in JSON kept inside a script's string.
+    Data,
+    /// An HTML template an AngularJS application loads (`templateUrl`).
+    Template,
+}
+
+/// An address a page or script names without calling it: where a visitor can go, a host it
+/// connects to. Kept apart from `Endpoint`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageLink {
     /// As written, entities decoded and the fragment removed.
     pub url: String,
+    pub source: LinkSource,
     pub location: Location,
 }
 
@@ -314,8 +329,8 @@ pub struct Report {
     /// Other scripts this file can load (lazy chunks, dynamic imports, manifests).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub scripts: Vec<ScriptRef>,
-    /// Page links of an HTML document (`<a href>`, frames, canonical and alternate pages) that are
-    /// not already endpoints, one per URL.
+    /// Links of a page or script (see [`LinkSource`]) that are not already endpoints, routes or
+    /// scripts, one per URL.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub links: Vec<PageLink>,
     /// Client-side routes (router configs, Next.js pages).

@@ -174,11 +174,20 @@
    "type": "object",
    "required": [
     "url",
+    "source",
     "location"
    ],
    "properties": {
     "url": {
      "type": "string"
+    },
+    "source": {
+     "enum": [
+      "markup",
+      "resource-hint",
+      "data",
+      "template"
+     ]
     },
     "location": {
      "$ref": "#/$defs/location"
@@ -1211,11 +1220,20 @@
    "type": "object",
    "required": [
     "url",
+    "source",
     "location"
    ],
    "properties": {
     "url": {
      "type": "string"
+    },
+    "source": {
+     "enum": [
+      "markup",
+      "resource-hint",
+      "data",
+      "template"
+     ]
     },
     "location": {
      "$ref": "#/$defs/location"
